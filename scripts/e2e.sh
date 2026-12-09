@@ -103,6 +103,29 @@ if [[ -n "$GEOMETRY_PBF" ]]; then
   expect_not "multipolygon hole leaves out a node" \
     'SELECT ?poi WHERE { osmrel:200 geo:hasGeometry/geo:asWKT ?g . ?poi osmm:loc ?l . FILTER geof:sfContains(?g, ?l) }' \
     '<https://www.openstreetmap.org/node/10>'
+  # LINESTRING: way 102 runs along the building's south and east sides, 2.2 km from the bakery and 8.5 km from the kiosk
+  near='SELECT ?poi WHERE { osmway:102 geo:hasGeometry/geo:asWKT ?g . ?poi osmm:loc ?l . FILTER(geof:distance(?g, ?l) < '
+  expect "line is near a node" "${near}5) }" '<https://www.openstreetmap.org/node/11>'
+  expect_not "line is not near a farther node" "${near}5) }" '<https://www.openstreetmap.org/node/12>'
+  expect "line is within reach of a farther node" "${near}12) }" '<https://www.openstreetmap.org/node/12>'
+  expect "line intersects a polygon it crosses" \
+    'SELECT ?w WHERE { ?w geo:hasGeometry/geo:asWKT ?g . FILTER geof:sfIntersects(?g, "POLYGON((2.29 48.79,2.31 48.79,2.31 48.81,2.29 48.81,2.29 48.79))"^^geo:wktLiteral) }' \
+    '<https://www.openstreetmap.org/way/102>'
+  # MULTIPOLYGON: relation 202 is the building's ring and a ring around (2.65, 49.05)
+  inside='SELECT ?r WHERE { ?r geo:hasGeometry/geo:asWKT ?g . FILTER geof:sfContains(?g, "POINT('
+  expect "multipolygon contains a point in its second ring" "${inside}2.65 49.05)\"^^geo:wktLiteral) }" \
+    '<https://www.openstreetmap.org/relation/202>'
+  expect "multipolygon contains a point in its first ring" "${inside}2.25 48.82)\"^^geo:wktLiteral) }" \
+    '<https://www.openstreetmap.org/relation/202>'
+  expect_not "multipolygon leaves out a point between its rings" "${inside}2.5 48.95)\"^^geo:wktLiteral) }" \
+    '<https://www.openstreetmap.org/relation/202>'
+  # GEOMETRYCOLLECTION: relation 203 is the bakery and way 102
+  expect "collection intersects a polygon its line crosses" \
+    'SELECT ?r WHERE { ?r geo:hasGeometry/geo:asWKT ?g . FILTER geof:sfIntersects(?g, "POLYGON((2.29 48.79,2.31 48.79,2.31 48.81,2.29 48.81,2.29 48.79))"^^geo:wktLiteral) }' \
+    '<https://www.openstreetmap.org/relation/203>'
+  expect "collection distance" \
+    'SELECT ?d WHERE { osmrel:203 geo:hasGeometry/geo:asWKT ?g . osmnode:12 osmm:loc ?l . BIND(geof:distance(?g, ?l) AS ?d) }' \
+    '9.'
   expect "geometries are linked by full IRIs" \
     'SELECT ?g WHERE { osmway:101 geo:hasGeometry ?g }' '<https://www.openstreetmap.org/geom/way/101>'
   expect_not "nodes have no geometry node" \
