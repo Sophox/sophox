@@ -27,17 +27,30 @@ mkdir -p $SOPHOX_DATA/{planet,ttl,cache,index,state}
 | Temporary disk during the index build | about as much as the index | |
 | Weekly rebuild | about 20 min per 10 B triples, so about 1 h; needs free space for a second index | docs.qlever.dev/rebuild-index |
 
-Disk, worst case: PBF 96 GB + node cache 55 GB + TTL 100-200 GB + index 1.5 TB + temporary files 1.5 TB. That fits 3.5 TB, but not with the weekly rebuild's second copy on top, so delete the PBF, the cache and the TTL as soon as the index and the updater state are built (step 7). The rebuild script refuses to start without enough free space.
+Disk, worst case: PBF 96 GB + node cache 55 GB + TTL 100-200 GB + updater state about 100 GB + index 1.5 TB + temporary files of the index build 1.5 TB = about 3.4 of the 3.5 TB. That is too tight, so free space before the index build: delete the node cache right after `parse` (step 3), and the PBF once `init-state` has read it (step 4). That leaves about 3.2 TB at the peak. (I could not verify that `qlever-index` can put its temporary files on another volume; they are named after the index and written next to it, so plan for one volume.) After the import, delete the TTL as well (step 7). The weekly rebuild needs free space for a second index; `scripts/rebuild-index.sh` refuses to start with less than 1.25 times the index free.
+
+`zcat` decompresses each file on one core, serially, in front of QLever's parallel parser. Expect up to about 1 h extra for the index build compared to the estimate.
 
 ## 1. Build the tools
 
 ```bash
 cd $REPO
+git submodule update --init                       # wikidata-query-gui, which the gui image is built from
 docker build -f docker/rust.Dockerfile --target osm2rdf -t sophox/osm2rdf:local .
 docker pull "$(sed -n 's/^QLEVER_IMAGE=//p' docker/qlever.env)"
 ```
 
 The first build compiles the importer (a few minutes). `docker compose up --build` later reuses the same layers.
+
+Build the GUI image now too, to find build problems (a stale `package-lock.json`, say) before the long import, not after it:
+
+```bash
+cp docker/.env.example docker/.env && chmod 600 docker/.env     # filled in for real in step 6
+export COMPOSE_FILE=docker/compose.yml COMPOSE_ENV_FILES=docker/qlever.env,docker/.env
+docker compose build gui sparql-proxy
+```
+
+`gui` runs `npm ci` and the Grunt build; it needs the GUI's `package-lock.json` to match `package.json`. (The compose file needs `QLEVER_ACCESS_TOKEN` to be set to anything to be read at all; the example file leaves it empty, so for this one command run `QLEVER_ACCESS_TOKEN=x docker compose build gui sparql-proxy`.)
 
 ## 2. Download the planet and check it
 
@@ -71,7 +84,7 @@ ls $SOPHOX_DATA/ttl | head; ls $SOPHOX_DATA/ttl/*.ttl.gz | wc -l
 
 ```bash
 docker run --rm -u "$(id -u):$(id -g)" \
-  -v $SOPHOX_DATA/planet:/planet:ro -v $SOPHOX_DATA/state:/state -v $SOPHOX_DATA/cache:/cache \
+  -v $SOPHOX_DATA/planet:/planet:ro -v $SOPHOX_DATA/state:/state \
   sophox/osm2rdf:local init-state --state-dir /state /planet/planet-latest.osm.pbf
 ```
 
@@ -83,6 +96,8 @@ This builds the local copy of the planet that the minutely updater needs (node l
 cd $REPO
 scripts/build-index.sh $SOPHOX_DATA/ttl $SOPHOX_DATA/index
 ```
+
+Before you start, free disk: `rm -r $SOPHOX_DATA/cache` (step 3 is done with it) and, if step 4 is done, the PBF (`rm $SOPHOX_DATA/planet/planet-latest.osm.pbf`; download it again if you need `init-state` later).
 
 It writes `sophox.*` into `$SOPHOX_DATA/index` and its log to `sophox.index-log.txt` there. Watch it with `tail -f $SOPHOX_DATA/index/sophox.index-log.txt`. Run it in `tmux` or `screen`: it takes hours.
 
@@ -123,7 +138,7 @@ grep -E 'ERROR|WARN' $SOPHOX_DATA/index/sophox.index-log.txt | head
 
 ```bash
 cd $REPO
-cp docker/.env.example docker/.env
+chmod 600 docker/.env                       # created in step 1; it holds the access token
 sed -i "s/^QLEVER_ACCESS_TOKEN=.*/QLEVER_ACCESS_TOKEN=$(openssl rand -hex 32)/" docker/.env
 $EDITOR docker/.env                         # SOPHOX_HOST, ACME_EMAIL, SOPHOX_DATA; SOPHOX_UID/GID: id -u, id -g
 export COMPOSE_FILE=docker/compose.yml COMPOSE_ENV_FILES=docker/qlever.env,docker/.env
@@ -186,7 +201,13 @@ systemctl list-timers sophox-rebuild-index.timer
 sudo systemctl start sophox-rebuild-index.service             # run once by hand; follow with journalctl -fu sophox-rebuild-index
 ```
 
-`scripts/rebuild-index.sh` asks the server to rebuild through `cmd=rebuild-index` (token from the container, never on a command line). With the pinned QLever the server does all the work itself: it writes the new index next to the old one, moves it into place and switches over in-process. The old index is deleted afterwards (`QLEVER_KEEP_PREVIOUS_INDEX=none`; set it to `most-recent-only` in `docker/.env` to keep one for rollback if there is disk). Queries and updates keep working throughout; there is no restart. The script then checks a query works and the delta is empty (`--restart` restarts the container as well). Updates that arrive while the rebuild runs are not lost; they are in the next delta.
+`scripts/rebuild-index.sh` asks the server to rebuild through `cmd=rebuild-index` (the token is read by python inside the container, so it is in no command line the script starts; see "Access token" below). With the pinned QLever the server does all the work itself: it writes the new index next to the old one, moves it into place and switches over in-process. The old index is deleted afterwards (`QLEVER_KEEP_PREVIOUS_INDEX=none`; set it to `most-recent-only` in `docker/.env` to keep one for rollback if there is disk). Queries and updates keep working throughout; there is no restart. The script then checks a query works and the delta is empty (`--restart` restarts the container as well). Updates that arrive while the rebuild runs are not lost; they are in the next delta.
+
+The script waits up to 15 minutes (`WAIT_SECONDS`) for QLever to answer, so a timer firing right after a boot does not give up while the index loads. It fails, with a message and a non-zero exit status, when QLever cannot be reached, when the answers are not what it expects, or when disk is short. A leftover `rebuild.*.tmp` directory from an interrupted rebuild stops it too; delete that directory or run it with `--clean`. Nothing sends an alert on failure: after a timer run check `systemctl status sophox-rebuild-index` and `journalctl -u sophox-rebuild-index`.
+
+## Access token
+
+`QLEVER_ACCESS_TOKEN` in `docker/.env` (mode 600) gates updates and admin commands. `osm2rdf update` and the rebuild script read it from the environment. `qlever-server`, however, only accepts it as `-a TOKEN`, so it is in that process's command line: visible in `docker inspect qlever` and, via `/proc`, to every local user on the host. QLever itself is not published, and the public proxy refuses updates and admin commands, so the exposure is to people with a shell on the server. Mount `/proc` with `hidepid=2` (`/etc/fstab`: `proc /proc proc defaults,hidepid=2 0 0`, then `mount -o remount /proc`) and keep the `docker` group to administrators.
 
 ## If something goes wrong
 
@@ -194,6 +215,7 @@ sudo systemctl start sophox-rebuild-index.service             # run once by hand
 - The index build is killed: lower `STXXL_MEMORY` or `TRIPLES_PER_BATCH` (`dmesg | grep -i oom`).
 - `ERROR opening file "/dev/fd/N"`: the inputs must be written inline in the command (that is what the script does). A `<(...)` stored in a bash array is closed before use.
 - Too many files: `Too many files; rerun osm2rdf parse with a bigger --max-file-size`.
+- The rebuild script says `Leftover directory from an interrupted rebuild`: `scripts/rebuild-index.sh --clean`.
 - A rebuild fails or is interrupted: read `sophox.rebuild-index-log.txt` in the index directory and the qlever log. Leftover `rebuild.*.tmp` directories there can be deleted when no rebuild is running.
 
 ## How this was verified
