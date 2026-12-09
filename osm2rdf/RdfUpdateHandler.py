@@ -1,3 +1,4 @@
+import os
 import time
 import logging
 import datetime as dt
@@ -87,6 +88,20 @@ WHERE {{
         log.error('Neither schema:version nor schema:dateModified are set for <https://www.openstreetmap.org>')
         return None
 
+    def close_leaked_cache_fds(self):
+        # libosmium's file-based index maps open the cache file but never close it, so every apply_buffer() call
+        # leaks one descriptor. With Docker's default limit of 1024 open files, downloads start failing after ~1000 diffs.
+        # The index is destroyed when apply_buffer() returns, so these descriptors are no longer used.
+        if not self.options.cacheFile:
+            return
+        cache_file = os.path.realpath(self.options.cacheFile)
+        for fd in os.listdir('/proc/self/fd'):
+            try:
+                if os.readlink(f'/proc/self/fd/{fd}') == cache_file:
+                    os.close(int(fd))
+            except OSError:
+                pass
+
     def run(self):
         repserv = ReplicationServer(self.options.osm_updater_url)
         last_time = datetime.utcnow()
@@ -124,6 +139,7 @@ WHERE {{
 
                     if self.options.addWayLoc:
                         self.apply_buffer(diffdata, repserv.diff_type, locations=True, idx=self.get_index_string())
+                        self.close_leaked_cache_fds()
                     else:
                         self.apply_buffer(diffdata, repserv.diff_type)
 
