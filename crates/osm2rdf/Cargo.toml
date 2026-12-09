@@ -2,13 +2,14 @@
 name = "osm2rdf"
 version = "0.3.1"
 description = "A tool to convert OpenStreetMap database dump into RDF TTL files for injesting into an RDF database"
-authors = ["Yuri Astrakhan <YuriAstrakhan@gmail.com>"]
-repository = "https://github.com/nyurik/osm2rdf"
-edition = "2024"
-license = "MIT OR Apache-2.0"
+authors.workspace = true
+repository.workspace = true
+edition.workspace = true
+license.workspace = true
 keywords = ["osm", "rdf", "openstreetmap", "ttl"]
 categories = ["database", "science::geo "]
-rust-version = "1.90"
+rust-version.workspace = true
+publish = false
 exclude = ["/tests/fixtures", "/tests/snapshots"]
 
 [lib]
@@ -32,10 +33,8 @@ percent-encoding = "2.3.2"
 regex = "1.13.2"
 
 [dev-dependencies]
-cargo-husky = { version = "1.5.0", features = ["user-hooks"], default-features = false }
 insta = { version = "1.49.0", features = ["yaml", "redactions", "glob", "json"] }
 tempfile = { version = "3.27.0", default-features = false }
 
-[profile.dev.package]
-insta.opt-level = 3
-similar.opt-level = 3
+[lints]
+workspace = true

@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# End-to-end test: convert an OSM file with osm2rdf, index it in QLever, serve it through sparql-proxy, and query it.
+# Usage: scripts/e2e.sh [file.osm.pbf]   (default: the tiny Sophox fixture)
+# Needs Docker. The QLever image is pinned in docker/qlever.env.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+PBF="${1:-$ROOT/crates/osm2rdf/tests/fixtures/osm2rdf/dense_sophox.osm.pbf}"
+# shellcheck source=../docker/qlever.env
+source "$ROOT/docker/qlever.env"
+WORK="$(mktemp -d)"
+NET="sophox-e2e-$$"
+TOKEN="e2e-token"
+PORT="${E2E_PORT:-18080}"
+
+cleanup() {
+  docker rm -f "$NET-qlever" "$NET-proxy" >/dev/null 2>&1 || true
+  docker network rm "$NET" >/dev/null 2>&1 || true
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+echo "== Building"
+cargo build --release --locked --bins --manifest-path "$ROOT/Cargo.toml"
+docker build -q -f "$ROOT/docker/rust.Dockerfile" --target sparql-proxy -t sophox/sparql-proxy:e2e "$ROOT" >/dev/null
+
+echo "== Converting $PBF"
+mkdir -p "$WORK/ttl" "$WORK/index"
+"$ROOT/target/release/osm2rdf" parse --node-store memory "$PBF" "$WORK/ttl"
+
+echo "== Indexing"
+docker run --rm -u "$(id -u):$(id -g)" -v "$WORK:/data" -w /data "$QLEVER_IMAGE" -c \
+  "zcat ttl/*.ttl.gz | qlever-index -i index/sophox -F ttl -f - -p true --vocabulary-type on-disk-compressed-geo-split \
+   > index/build.log 2>&1 || { tail -30 index/build.log; exit 1; }"
+
+echo "== Starting QLever and sparql-proxy"
+docker network create "$NET" >/dev/null
+docker run -d --name "$NET-qlever" --network "$NET" -u "$(id -u):$(id -g)" -v "$WORK:/data" -w /data "$QLEVER_IMAGE" \
+  -c "qlever-server -i index/sophox -p 7001 -j 2 -m 1G -a $TOKEN --persist-updates" >/dev/null
+docker run -d --name "$NET-proxy" --network "$NET" -p "127.0.0.1:$PORT:8080" \
+  -e "QLEVER_URL=http://$NET-qlever:7001/" sophox/sparql-proxy:e2e >/dev/null
+
+query() {
+  curl -sf -H 'Accept: text/tab-separated-values' --data-urlencode "query=$1" "http://127.0.0.1:$PORT/sparql"
+}
+update() {
+  docker exec "$NET-qlever" curl -sf -H "Authorization: Bearer $TOKEN" --data-urlencode "update=$1" http://localhost:7001/ >/dev/null
+}
+for _ in $(seq 60); do
+  query 'ASK {}' >/dev/null 2>&1 && break
+  sleep 0.5
+done
+
+FAILED=0
+expect() { # name, query, expected substring
+  local out
+  out="$(query "$2" || true)"
+  if [[ "$out" == *"$3"* ]]; then
+    echo "ok   $1"
+  else
+    echo "FAIL $1: expected '$3' in:"; echo "$out"; FAILED=1
+  fi
+}
+
+echo "== Queries"
+expect "prefixes are added" \
+  'SELECT ?s WHERE { ?s osmt:name "Tour Eiffel" }' '<https://www.openstreetmap.org/node/7>'
+expect "distance filter" \
+  'SELECT ?s WHERE { ?s osmm:loc ?l . FILTER(geof:distance(?l, "POINT(2.2945 48.8584)"^^geo:wktLiteral) <= 1) }' \
+  '<https://www.openstreetmap.org/node/7>'
+expect "freshness" \
+  'SELECT ?v WHERE { osmroot: schema:dateModified ?v }' '2022-12-31T23:59:59'
+
+status="$(curl -s -o /dev/null -w '%{http_code}' --data-urlencode 'update=CLEAR ALL' "http://127.0.0.1:$PORT/sparql")"
+if [[ "$status" == 403 ]]; then echo "ok   proxy refuses updates"; else echo "FAIL proxy returned $status for an update"; FAILED=1; fi
+
+echo "== Updates"
+update 'PREFIX geo: <http://www.opengis.net/ont/geosparql#>
+INSERT DATA { <https://www.openstreetmap.org/way/99> geo:hasGeometry <https://www.openstreetmap.org/geom/way/99> .
+  <https://www.openstreetmap.org/geom/way/99> geo:asWKT "POLYGON((2.2 48.8,2.4 48.8,2.4 48.9,2.2 48.9,2.2 48.8))"^^geo:wktLiteral }'
+expect "inserted geometry joins spatially" \
+  'SELECT ?poi WHERE { osmway:99 geo:hasGeometry/geo:asWKT ?g . ?poi osmm:loc ?l . FILTER geof:sfContains(?g, ?l) }' \
+  '<https://www.openstreetmap.org/node/7>'
+
+exit $FAILED

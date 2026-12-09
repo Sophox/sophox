@@ -1,0 +1,211 @@
+# Sophox on QLever: plan
+
+Status: 2026-12-09. Work happens on branch `qlever` of this repo.
+
+The server will be rebuilt from scratch once this is ready. The owner runs the first planet import by hand. There is no migration of the Blazegraph journal; everything is rebuilt from a planet file.
+
+## Decisions
+
+- **Engine: [QLever](https://github.com/ad-freiburg/qlever)**, the engine Wikidata is moving to.
+  - `query-next.wikidata.org` has run on QLever since 2026-11-23.
+  - Blazegraph at `query.wikidata.org` is to be shut down by 2027-06-30.
+  - Oxigraph was considered and rejected; see [Alternatives considered](#alternatives-considered).
+- **All Sophox code is Rust, in this repo, as one Cargo workspace:**
+  - `crates/osm2rdf`: planet import and minutely updates. It was imported from [nyurik/osm2rdf](https://github.com/nyurik/osm2rdf) with its history.
+  - `crates/sparql-proxy`: a small async proxy in front of QLever. It adds missing `PREFIX` lines (the prefix list is hard-coded) and blocks updates and admin commands.
+- **No release process.** The server builds everything from source when it starts (see [Builds](#builds)). `Cargo.lock`, `rust-toolchain.toml`, `package-lock.json` and pinned image digests make every build repeatable.
+- **Federate, don't copy.** Wikidata is reached with `SERVICE <https://query.wikidata.org/sparql>`. Wikipedia pageview stats are dropped.
+- **Dropped:**
+  - `vote-server`, votes, and the `osmm:task` triples, along with the vote UI in the Map Editor.
+  - Pageviews and the Python importers and updaters.
+  - The `wikidata-query-rdf` fork, Blazegraph and Java.
+- **The Map Editor is the most important feature.** Each step is judged first by whether the Map Editor still works.
+- **Keep the Sophox schema** (`osmnode:`/`osmway:`/`osmrel:`/`osmt:`/`osmm:`), and add full geometries in the shape Freiburg's osm2rdf uses (next section). Queries will still have to change for QLever's stricter SPARQL.
+
+## Schema: adding full geometries the way the QLever team does
+
+Freiburg's [osm2rdf](https://github.com/ad-freiburg/osm2rdf) (what [qlever.dev/osm-planet](https://qlever.dev/osm-planet) runs on) gives every object a WKT geometry through a separate geometry node:
+
+```turtle
+osmway:392389446 geo:hasGeometry osm2rdfgeom:osmway_392389446 .
+osm2rdfgeom:osmway_392389446 geo:asWKT "POLYGON((105.68 -10.43,...))"^^geo:wktLiteral .
+```
+
+- A way is a `POLYGON` if its tags make it an area, otherwise a `LINESTRING`.
+- A multipolygon or boundary relation is a `POLYGON` or `MULTIPOLYGON`.
+- Other relations are a `GEOMETRYCOLLECTION` of their members.
+- Coordinates have 7 decimals and are not simplified.
+- Their old precomputed `ogc:sfContains`/`sfIntersects` triples made up most of the dump. QLever is dropping them as of 2026-12, in favour of spatial joins computed at query time: `FILTER geof:sfContains(?a, ?b)` and `geof:distance(...) <= d`. QLever precomputes a bounding box and centroid for every WKT literal in the index (`VOCABULARY_TYPE = on-disk-compressed-geo-split`).
+
+Sophox does the same, except for nodes:
+
+```turtle
+osmway:123  osmm:loc "Point(lon lat)"^^geo:wktLiteral ;   # unchanged: representative point, used by the Map Editor
+            geo:hasGeometry osmgeom:way/123 .
+osmgeom:way/123  geo:asWKT "LINESTRING(...)"^^geo:wktLiteral .
+```
+
+- **Nodes:** keep only `osmm:loc`, which is already a WKT point. A geometry node would add two triples per node and no information. Queries use `?node osmm:loc ?g` where Freiburg's use `geo:hasGeometry/geo:asWKT`.
+- **Ways and relations:** `geo:hasGeometry` points to `osmgeom:way/ID` or `osmgeom:relation/ID`, where `osmgeom:` = `https://www.openstreetmap.org/geom/`.
+  - These are numeric-suffix IRIs, so QLever's `ENCODE_AS_ID` stores them as 64-bit IDs, like `osmnode:`/`osmway:`/`osmrel:`.
+- **Area rules:** osmflow's `AreaRules`, which follows the common OSM area tag rules. Multipolygon rings are assembled with osmflow's `Locator::multi_polygon`.
+- **No precomputed spatial relations.** That is the main reason Freiburg's dump is so large.
+- **Inserted geometries work.** In `scripts/e2e.sh`, a polygon added by SPARQL UPDATE matched a `geof:sfContains` spatial join right away. Still to measure on a real region: whether these are slower until the next `rebuild-index`, because QLever writes its geo metadata only when it builds the index.
+- In SPARQL and Turtle, the `/` in `osmgeom:way/123` must be escaped (`osmgeom:way\/123`), so the importer writes full IRIs. Users reach geometries through `geo:hasGeometry/geo:asWKT` and never type these IRIs.
+
+## Components
+
+| Component | What | Notes |
+|---|---|---|
+| `qlever` | `adfreiburg/qlever` image, pinned by digest | One index, `sophox`. Updates and admin need an access token. `--persist-updates` is on. |
+| `sparql-proxy` | `crates/sparql-proxy` | Public `/sparql`. Adds missing prefixes, allows only read queries, sets CORS. |
+| `osm2rdf-update` | `crates/osm2rdf`, `update` subcommand | Applies minutely diffs to QLever. |
+| `osm2rdf parse` | same binary | Planet import, run by hand. |
+| `gui` | wikidata-query-gui, rebuilt (Phase C) | Static files. |
+| `traefik` | v3.8 (already upgraded) | TLS and routing. |
+| `rebuild` | a scheduled `qlever rebuild-index` | Folds accumulated updates into the main index, weekly to start. |
+
+Open: the OSM wiki's own Wikibase items (`osmd:`). They are not Wikidata, and the OSM wiki has no SPARQL endpoint of its own, so federation isn't possible. Keep them as a small `osm2rdf wiki` subcommand later, or drop them?
+
+Open: osm2pgsql, PostGIS and `osm-regions-server`. They exist only for the GUI's MapRegions view. With full geometries in QLever, MapRegions could fetch shapes with `geof:asGeoJSON`, and all three could go.
+
+## Builds
+
+- **Rust:** one multi-stage `docker/rust.Dockerfile`.
+  - Build stage: `FROM rust:<rust-toolchain.toml version>`, then `cargo build --release --locked`, with BuildKit cache mounts for the cargo registry and `target/`.
+  - Runtime stage: `debian:<pinned>-slim`, holding only the binaries.
+  - Compose services use `build:`, so `docker compose up -d --build` at server start rebuilds only what changed. There is no registry, no tags and no `docker save | docker load`.
+- **GUI:** a `node:<LTS>` build stage with `npm ci`, then static files in a small pinned web server image.
+- **QLever:** pinned by digest. Upgrading it is a deliberate one-line change, followed by a re-index if the index format changed.
+- **CI:** checks that `rust-toolchain.toml` and the Dockerfile's Rust version agree.
+
+## Phase A: importer (`osm2rdf parse`)
+
+Done:
+- `crates/sparql-proxy`, `docker/rust.Dockerfile`, `scripts/e2e.sh` (tiny file → QLever → proxy → queries and an update), and CI in `.github/workflows/rust.yml`.
+- The osmflow port.
+- Output that matches the Python importer.
+- `--add-rel-loc`.
+- A tiny test file checked against the Python importer's output.
+- Moved into this repo.
+
+To do:
+
+1. **Geometries,** as in the [Schema](#schema-adding-full-geometries-the-way-the-qlever-team-does) section.
+   - Way geometry is built in the same pass as `osmm:loc`.
+   - Relation geometry needs member way node lists. Collect them in a first pass over ways restricted to ways that are relation members, as `--add-rel-loc` already does.
+2. **Output for QLever's parallel parser:**
+   - All `@prefix` lines at the start of the stream.
+   - No blank nodes; the Sophox schema has none.
+   - Either only the first file carries the prefix header and the index is built from one `zcat 0*.ttl.gz` stream, or each file is its own stream in `MULTI_INPUT_JSON`. Pick whichever indexes faster in the small-region test.
+   - Use fast compression: gzip level 1, or zstd if QLever takes `zstdcat` as input.
+3. **Build the updater's state in the same pass,** so the updater can start right after indexing:
+   - node locations (osmflow `PagedStore`, mmap, about 56 GB for the planet)
+   - way → node list
+   - relation → members
+   - reverse indexes: node → ways, way → relations, relation → parent relations, in redb
+   - the planet's replication timestamp and sequence number
+4. **Speed:**
+   - Measure on the 2.7 GB us-west extract and on the planet (it converts us-west in 58 s today).
+   - Writers must keep up with parsing; output compression is the usual bottleneck.
+
+**Planet import (run by hand):**
+1. Download `planet-latest.osm.pbf`.
+2. Run `osm2rdf parse`, which writes TTL plus the updater state.
+3. Build the QLever index with `ENCODE_AS_ID` for `osmnode:`/`osmway:`/`osmrel:`/`osmgeom:`, `VOCABULARY_TYPE = on-disk-compressed-geo-split`, a large `PARSER_BUFFER_SIZE` for huge polygons, and parallel parsing.
+4. Start `qlever`, `sparql-proxy` and `osm2rdf-update`.
+
+`docs/planet-import.md` will hold the exact commands, written during the small-region work.
+
+## Phase B: minutely updates (`osm2rdf update`)
+
+- **Fetching:** osmflow `Replication` downloads diffs. When behind, merge many diffs into one batch, keeping only the last version of each object, so catching up costs far less than replaying minute by minute.
+- **Applying a batch:**
+  1. Apply it to the local state: nodes, ways, relations, reverse indexes.
+  2. Work out the dirty set: changed objects, plus ways whose nodes moved, plus relations whose members changed or moved, transitively.
+  3. Rebuild the triples of every dirty object from the local state. The Python updater never moved ways when their nodes moved; this one does.
+  4. Send one SPARQL UPDATE to QLever with the bearer token:
+     - `DELETE { ?s ?p ?o } WHERE { VALUES ?s { … } ?s ?p ?o }` for the dirty subjects and their geometry nodes
+     - `INSERT DATA { … }`
+     - the new `schema:dateModified` and `schema:version`
+- **Crash safety:** the sequence number is stored with the local state, and updates are idempotent, so after a crash the updater re-applies the last batch.
+- **Rebuilds:** schedule `rebuild-index` weekly to start. Measure query slowdown from delta triples to tune the interval.
+  - QLever reports about 20 minutes per 10 B triples on fast NVMe.
+  - A rebuild needs room for a second copy of the index and restarts the server. The proxy returns 503 with `Retry-After` while QLever is down.
+- **Retired by this:** `updateRelLoc.py`. Relation locations come from the local state now, not from SPARQL queries.
+
+## Phase C: GUI, Map Editor first
+
+Start a fresh branch from upstream [wikidata-query-gui](https://github.com/wikimedia/wikidata-query-gui) master and re-apply Sophox features by hand. The fork split from upstream in 2018, so a rebase can't work. Check first whether `query-next.wikidata.org` runs a newer build, and base the port on that if so.
+
+1. **Minimal config:** endpoint `/sparql`, OSM wiki as the Wikibase, brand.
+2. **Map Editor** (top priority).
+   - Port `EditorResultBrowser.js`, `EditorData.js`, `EditorMarker.js`, `templates.mustache`, `land.html` and the editor styles.
+   - Include the December 2026 work: `6453d4b` OAuth 2.0, `c93d011` popup fix, `71396e9` dots and expired-token recovery.
+   - Remove votes and their UI.
+   - Send full `PREFIX` lines rather than relying on the proxy. Today `EditorData.js:441` sends `osmroot:` undeclared, but that query only reads votes, so it goes away.
+   - Browser checklist against `master.apis.dev.openstreetmap.org`:
+     - OAuth2 login and logout
+     - load a task query
+     - dots and popups at zoom 14–19
+     - save a single choice and a multiple choice
+     - changeset reuse and close
+     - an expired token
+3. **OSM prefixes, entity links, labels for `osm*` IDs, iD link.**
+4. **Examples from the OSM wiki** (`Template:Sophox`), rewritten for QLever (see the next section).
+5. **MapRegions** (using `geof:asGeoJSON` if PostGIS is dropped) **and the data-freshness icons**, read from `schema:dateModified`.
+
+## Phase D: query compatibility
+
+`sparql-proxy` only adds prefixes. Everything else Blazegraph allowed has to be rewritten in the queries themselves:
+
+| Blazegraph | QLever |
+|---|---|
+| `SERVICE wikibase:label` | `OPTIONAL { ?x rdfs:label ?l FILTER(LANG(?l)="en") }`, or ask Wikidata inside a `SERVICE` block |
+| `wikibase:around` / `wikibase:box` on `osmm:loc` | `FILTER(geof:distance(?a, ?b) <= km)`, which QLever runs as a spatial join, or a lat/lon `FILTER`, or `SERVICE qlss:` |
+| Containment ("which boundary contains this") | `FILTER geof:sfContains(?boundaryGeom, ?loc)` on the new geometries; this was impossible before |
+| `hint:`, `bd:sample`, `bd:slice`, named subqueries `%x`, GAS, `mwapi` | Subqueries, `LIMIT`/`ORDER BY`, QLever path search; `mwapi` is gone |
+| Lenient dates | `xsd:dayTimeDuration` and range comparisons on `osmm:timestamp` |
+
+A test script runs every `Template:Sophox` example from the OSM wiki against the small-region server and lists failures. The examples are then fixed on the wiki.
+
+## Testing: a small region, locally and in CI
+
+- **Fixture:** commit a Geofabrik extract of a small region, Monaco (about 0.6 MB), plus the next few daily diffs for it.
+  - Pinned files keep results stable.
+  - Public Geofabrik extracts have no user names; that's fine for tests.
+  - The tiny hand-written `sophox.osm` test stays for unit-level checks.
+- **Rust tests** (`cargo test`):
+  - The importer's TTL against snapshots.
+  - The updater: apply the diffs to an in-memory state, and snapshot the generated SPARQL UPDATEs.
+  - The proxy's prefix rewriting.
+- **End to end** (`just e2e`, run the same way locally and in CI):
+  1. Build the binaries.
+  2. Convert Monaco and build a QLever index in Docker.
+  3. Start `qlever` and `sparql-proxy`.
+  4. Run a query suite through the proxy and compare the results with snapshots.
+  5. Apply the diffs with `osm2rdf update`.
+  6. Check that changed objects and their geometries changed, then call `rebuild-index` and check again.
+- **CI:** GitHub Actions runs `fmt`, `clippy -D warnings`, `cargo test` and `just e2e` on every push.
+
+## Housekeeping
+
+- `apt-mark hold docker-ce docker-ce-cli containerd.io` on the new server.
+- Set `ulimits: nofile` on the services.
+- After the cut-over, delete these from the repo:
+  - `osm2rdf/` (Python), `osm2rdf.rs/`, `vote-server/`, `wikidata-query-rdf`
+  - the old compose files
+  - `osm-to-pgsql/` and `osm-regions-server/`, if PostGIS is dropped
+
+## Alternatives considered
+
+**Oxigraph** (Rust, RocksDB) is not suitable for the planet:
+- I found no report of it loading a multi-billion-triple dataset.
+- Disk use is about 170 bytes per triple, so roughly 2 TB at Sophox's size.
+- Its join ordering uses fixed estimates, and queries averaged about 93 s on a 390 M-triple benchmark where QLever answered in under a second.
+- Its GeoSPARQL support is partial, with no spatial index, so every spatial filter is a full scan.
+
+**Freiburg's osm2rdf and osm-live-updates as the whole pipeline:**
+- Their schema differs from Sophox's and would break every existing query and the Map Editor.
+- osm-live-updates is a research tool with no production record, and its per-diff time grows faster than the data.
+- Both are GPL-3.0, while osmflow forbids reading GPL code. Sophox reuses their schema ideas and QLever settings only.

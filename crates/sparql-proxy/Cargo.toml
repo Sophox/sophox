@@ -1,0 +1,28 @@
+[package]
+name = "sparql-proxy"
+version = "0.1.0"
+description = "Public SPARQL endpoint for Sophox: adds missing PREFIX declarations and forwards read-only queries to QLever"
+authors.workspace = true
+repository.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+anyhow = "1.0.105"
+axum = "0.8.9"
+bytes = "1.12.2"
+clap = { version = "4.6.10", features = ["derive", "env"] }
+form_urlencoded = "1.2.3"
+reqwest = { version = "0.13.5", default-features = false, features = ["stream"] }
+tokio = { version = "1.54.1", features = ["macros", "net", "rt-multi-thread", "signal"] }
+tower-http = { version = "0.7.1", features = ["cors", "limit", "trace"] }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+
+[dev-dependencies]
+insta = "1.49.0"
+
+[lints]
+workspace = true

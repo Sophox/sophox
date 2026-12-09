@@ -1,0 +1,21 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.90"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/Sophox/sophox"
+authors = ["Yuri Astrakhan <YuriAstrakhan@gmail.com>"]
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
+[profile.dev.package]
+insta.opt-level = 3
+similar.opt-level = 3

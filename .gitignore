@@ -56,4 +56,10 @@ fabric.properties
 .idea/httpRequests
 
 pywikibot.lwp
-tests/
+/tests/
+
+# Rust
+/target/
+*.ttl.gz
+*.cache
+**/*.rs.bk

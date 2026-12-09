@@ -72,9 +72,8 @@ fn rel_loc_is_the_only_difference() {
 }
 
 fn fixture(name: &str) -> PathBuf {
-    PathBuf::from(file!())
-        .parent()
-        .unwrap()
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
         .join("fixtures")
         .join(name)
 }
