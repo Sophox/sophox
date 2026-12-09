@@ -1,10 +1,11 @@
 'use strict';
 const fs = require('fs');
-const request = require('request');
 const app = require('express')();
 
 const port = 9979;
 const rdfServerUrl = process.env.BLAZEGRAPH_URL;
+// OSM API used to validate OAuth 2.0 tokens, e.g. https://master.apis.dev.openstreetmap.org for testing
+const osmApiUrl = process.env.OSM_API_URL || 'https://api.openstreetmap.org';
 
 app.use(function (req, res, next) {
 	res.header('Access-Control-Allow-Origin', '*');
@@ -17,11 +18,7 @@ app.options("/*", function (req, res) {
 	res.sendStatus(200);
 });
 
-app.use(require('express-accesstoken-validation')({
-	validationUri: 'https://www.openstreetmap.org/oauth/authorize',
-	// validationUri: 'https://master.apis.dev.openstreetmap.org/oauth/authorize',
-	tokenParam: 'oauth_token'
-}));
+app.use(validateOsmToken);
 
 app.use(require('body-parser').urlencoded({extended: true}));
 app.put('/store/v1/:taskId/:osmType/:osmId/:selection', handleRequest);
@@ -55,11 +52,11 @@ async function handleRequest(req, resp) {
 		const osmType = parseOsmType(req);
 		const osmId = parseOsmId(req);
 		const selection = isDelete ? false : parseSelection(req);
-		const userName = parseUserInfo(req);
+		const userName = req.osmUser.display_name;
 
 		const logValues = [new Date().toISOString(), userName, taskId, `${osmType}/${osmId}`, req.method];
 		if (selection) logValues.push(selection);
-		const logStr = logValues.join('\t');
+		const logStr = logValues.join('\t') + '\n';
 		console.log(logStr);
 		fs.appendFile('vote-log.txt', logStr, function (err) {
 			if (err) console.error(err);
@@ -125,30 +122,49 @@ function parseSelection(req) {
 	return selection;
 }
 
-function parseUserInfo(req) {
-	const {userId, userName} = req.body;
-	if (!/^\d{1,15}$/.test(userId) || userId === '0') {
-		throw new MyError(400, 'bad userId');
+/**
+ * Validates the OSM OAuth 2.0 bearer token by asking the OSM API who it belongs to,
+ * and stores that user as req.osmUser. The user name and ID sent by the client are ignored.
+ */
+async function validateOsmToken(req, res, next) {
+	const match = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization || '');
+	if (!match) {
+		return res.status(401).send('missing OAuth 2.0 bearer token');
 	}
-	return userName;
+	let osmResponse;
+	try {
+		osmResponse = await fetch(`${osmApiUrl}/api/0.6/user/details.json`, {
+			headers: {Authorization: `Bearer ${match[1]}`},
+			signal: AbortSignal.timeout(15000)
+		});
+	} catch (err) {
+		console.error('OSM token validation failed:', err);
+		return res.status(502).send('unable to validate token with OSM');
+	}
+	if (osmResponse.status === 401 || osmResponse.status === 403) {
+		return res.status(401).send('invalid OAuth token');
+	}
+	if (!osmResponse.ok) {
+		console.error('OSM token validation returned', osmResponse.status);
+		return res.status(502).send('unable to validate token with OSM');
+	}
+	const user = (await osmResponse.json()).user;
+	if (!user || !user.id || !user.display_name) {
+		return res.status(502).send('unexpected OSM user details response');
+	}
+	req.osmUser = user;
+	next();
 }
 
-function postToServer(sparql) {
-	return new Promise((accept, reject) => {
-		request.post({
-			url: rdfServerUrl,
-			form: {update: sparql}
-		}, function (error, rdfResponse) {
-			if (error) {
-				return reject(error);
-			}
-			if (rdfResponse.statusCode !== 200) {
-				console.error('statusCode:', rdfResponse && rdfResponse.statusCode);
-				return reject(new Error(rdfResponse.body));
-			}
-			accept();
-		});
+async function postToServer(sparql) {
+	const rdfResponse = await fetch(rdfServerUrl, {
+		method: 'POST',
+		body: new URLSearchParams({update: sparql})
 	});
+	if (rdfResponse.status !== 200) {
+		console.error('statusCode:', rdfResponse.status);
+		throw new Error(await rdfResponse.text());
+	}
 }
 
 function sparqlPutVote(taskId, osmType, osmId, userName, selection) {
