@@ -20,6 +20,7 @@ services:
     # There is no dashboard or API; the only extra endpoint is /ping on a port that is not published.
     image: traefik:v3.8.1 # TODO pin the digest on the server: docker buildx imagetools inspect traefik:v3.8.1
     restart: unless-stopped
+    oom_score_adj: -500
     <<: *hardening
     cap_add: [NET_BIND_SERVICE]
     read_only: true
@@ -77,9 +78,18 @@ services:
     #           arbitrary URLs (internal services, cloud metadata).
     #  --rebuild-keep-previous-index-dirs none: a rebuild needs room for a second index; keeping the old one as well
     #           would need a third.
+    #  oom_score_adj 300: under memory pressure the kernel kills QLever (which restarts and reloads) before the proxy
+    #           and Traefik (-500), which can then still answer 503 instead of the whole site going dark.
+    #
+    # Token exposure: qlever-server only takes the token as `-a`, so it is in the server's command line. That is visible
+    # in `docker inspect` and, through /proc/<pid>/cmdline, to every user on the host. Mount /proc with hidepid=2 on
+    # the host (/etc/fstab: `proc /proc proc defaults,hidepid=2 0 0`, then `mount -o remount /proc`), and keep docker
+    # group membership to admins (it is root-equivalent anyway). The updater and rebuild script read the token from the
+    # environment and never put it in a command line.
     image: ${QLEVER_IMAGE:?pass --env-file docker/qlever.env} # pinned by digest in docker/qlever.env
     restart: unless-stopped
     init: true
+    oom_score_adj: 300
     <<: *hardening
     user: "${SOPHOX_UID:-1000}:${SOPHOX_GID:-1000}"
     working_dir: /data
@@ -112,7 +122,7 @@ services:
       interval: 30s
       timeout: 10s
       retries: 3
-      start_period: 10m # loading a planet index takes a while
+      start_period: 30m # loading a planet index takes a while, and a slow disk after a reboot longer
     logging: *logging
 
   sparql-proxy:
@@ -123,6 +133,7 @@ services:
       dockerfile: docker/rust.Dockerfile
       target: sparql-proxy
     restart: unless-stopped
+    oom_score_adj: -500
     init: true
     <<: *hardening
     read_only: true
@@ -174,8 +185,11 @@ services:
     ulimits:
       nofile: { soft: 1048576, hard: 1048576 }
     networks: [backend]
+    # Only started, not healthy: a slow index load must not make `docker compose up` fail. The updater retries
+    # (restart policy) until QLever answers.
     depends_on:
-      qlever: { condition: service_healthy }
+      qlever: { condition: service_started }
+    oom_score_adj: 100
     logging: *logging
 
   gui:
@@ -185,6 +199,7 @@ services:
       context: ../wikidata-query-gui
       dockerfile: ../docker/gui.Dockerfile
     restart: unless-stopped
+    oom_score_adj: -500
     init: true
     <<: *hardening
     read_only: true

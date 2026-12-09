@@ -28,9 +28,14 @@ server {
     gzip on;
     gzip_types text/css application/javascript application/json image/svg+xml;
     add_header X-Content-Type-Options nosniff always;
+    # grunt-filerev renames js/*.js and css/*.css to name.<20 hex digits of md5>.ext, so those never change.
+    location ~ "\.[0-9a-f]{20}\.(js|css)$" {
+        add_header Cache-Control "public, max-age=31536000, immutable";
+        add_header X-Content-Type-Options nosniff always;
+    }
     location / {
         try_files $uri $uri/ =404;
-        # Built files have a hash in their name where it matters; the rest is revalidated on every load.
+        # index.html, custom-config.json and everything else without a hash is revalidated on every load.
         add_header Cache-Control "no-cache";
         add_header X-Content-Type-Options nosniff always;
     }
