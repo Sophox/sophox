@@ -59,19 +59,27 @@ class UpdateRelLoc(object):
         else:
             self.nodeCache = None
 
+    # Fetching all relations without osmm:loc at once exhausts Blazegraph's native query memory
+    # (MemoryManagerOutOfMemory), which then gets written into the middle of the JSON response.
+    BATCH_SIZE = 100000
+
     def run(self):
         while True:
-            self.run_once()
-            time.sleep(600)  # every 10 minutes
+            count, processed = self.run_once()
+            # Keep going while there are more relations and the last batch made progress.
+            # Unprocessable relations stay without osmm:loc and are returned again by the next query.
+            if count < self.BATCH_SIZE or processed == 0:
+                time.sleep(600)  # every 10 minutes
 
     def run_once(self):
-        query = '''# Get relations without osmm:loc
-SELECT ?rel WHERE {
+        query = f'''# Get relations without osmm:loc
+SELECT ?rel WHERE {{
   ?rel osmm:type 'r' .
-  FILTER NOT EXISTS { ?rel osmm:loc ?relLoc . }
-}'''  # LIMIT 100000
+  FILTER NOT EXISTS {{ ?rel osmm:loc ?relLoc . }}
+}} LIMIT {self.BATCH_SIZE}'''
         result = self.rdf_server.run('query', query)
         self.skipped = ['osmrel:' + i['rel']['value'][len('https://www.openstreetmap.org/relation/'):] for i in result]
+        total = len(self.skipped)
 
         while True:
             rel_ids = self.skipped
@@ -85,7 +93,9 @@ SELECT ?rel WHERE {
             else:
                 self.log.info(f'** Processed {count - len(self.skipped)} out of {count} relations')
 
-        self.log.info('done')
+        processed = total - len(self.skipped)
+        self.log.info(f'done: fixed {processed} out of {total} relations')
+        return total, processed
 
     def run_list(self, rel_ids):
         for chunk in chunks(rel_ids, 2000):

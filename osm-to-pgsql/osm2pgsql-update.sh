@@ -14,6 +14,10 @@ elif [[ -n "${IS_FULL_PLANET}" ]] && [[ ! -f "${NODES_CACHE}" ]]; then
   exit 1
 fi
 
+# Osmosis 0.45 bundles Xerces 2.9.1, which fails with "Invalid byte 2 of 4-byte UTF-8 sequence"
+# when a 4-byte character (e.g. emoji) is split across gzip stream reads. Use the JDK's parser instead.
+export JAVACMD_OPTIONS="${JAVACMD_OPTIONS} -Djavax.xml.parsers.SAXParserFactory=com.sun.org.apache.xerces.internal.jaxp.SAXParserFactoryImpl"
+
 # osm2pgsql cache memory is per CPU, not total
 OSM_PGSQL_MEM_UPDATE_PER_CPU=$(( ${OSM_PGSQL_MEM_UPDATE} / ${OSM_PGSQL_CPU_UPDATE} ))
 
