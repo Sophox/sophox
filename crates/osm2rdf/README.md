@@ -25,7 +25,8 @@ Options of `parse`:
 | `-s, --node-store <kind>` | `paged`                           | Where node locations are kept: `paged` (a file, about 55 GB for the planet), `dense` (a sparse file, fastest reads, 107 GB), or `memory` (about 30 bytes per node) |
 | `-c, --node-cache <file>` | `<output dir>/osm2rdf-nodes.cache` | The file of the `paged` and `dense` stores, which stays after the run                                              |
 | `--add-rel-loc[=<bool>]`  | `true`                            | Give relations an `osmm:loc`, as `updateRelLoc.py` does; `--add-rel-loc=false` leaves it out                      |
-| `--skip-geometry`         | off                               | Do not give ways and relations a full geometry (see [Geometries](#geometries))                                    |
+| `--skip-geometry`         | off                               | Do not give ways and relations a full geometry (see [Geometries](#geometries)); with `--add-rel-loc`, the points of relations' ways are still kept |
+| `--max-geometry-bytes <n>` | none                             | Leave out a geometry whose WKT is longer than this, and count it as `geometry_too_large`                           |
 | `--skip-way-geo`          | off                               | Do not give ways an `osmm:loc` (Python: `--skip-way-geo`)                                                         |
 | `-m, --max-file-size <MB>` | `100`                            | Uncompressed size after which an output file is closed                                                            |
 | `-w, --workers <n>`       | CPUs - 2                          | Threads that read and convert the file; 0 is one                                                                  |
@@ -35,17 +36,21 @@ Options of `parse`:
 The file is read in passes with [osmflow](https://crates.io/crates/osmflow): with `--add-rel-loc` or geometries, a scan
 of the relations for the IDs of the ways they use; then all node locations go to the node store; then nodes and ways are
 converted in parallel; then the relations, which need the points and nodes of those ways. For each way that a relation
-uses (not all of the planet's ways), a sorted array with no locks keeps its point (16 bytes, for `--add-rel-loc`), and
-its node IDs, delta and varint coded in big buffers with an 8 byte offset per way (for geometries). On the us-west
-extract (1.4 million such ways) that is 114 MB, about 80 bytes a way, which makes about 8 GB for the planet's ~100
-million. Without these options, a single pass converts everything. The input must be sorted by type and ID, as
-published files are, or be small enough to sort in memory.
+uses (not all of the planet's ways), a sorted array with no locks keeps its ID (8 bytes), its point (16 bytes, for
+`--add-rel-loc`), and its node IDs, delta and varint coded in big buffers with an 8 byte offset per way (for
+geometries). On the us-west extract (1.4 million such ways) that is 114 MB, about 80 bytes a way in all: 32 bytes of
+ID, point and offset, and about 48 of node IDs. That makes about 8 GB for the planet's ~100 million. Without these
+options, a single pass converts everything. The input must be sorted by type and ID, as published files are, or be
+small enough to sort in memory. A history file (`.osh`) is not supported with geometries or `--add-rel-loc`: relations
+get the data of whichever version of a way was read last, which need not be the latest (a warning says so).
 
 ## Geometries
 
 Ways and relations get a full geometry, as [Freiburg's osm2rdf](https://github.com/ad-freiburg/osm2rdf) writes them
-(`qlever.dev/osm-planet`), with the geometry IRI written in full, since the `/` of `osmgeom:way/123` would need escaping
-in a prefixed name:
+(`qlever.dev/osm-planet`): a `geo:hasGeometry` link to a geometry node that has `geo:asWKT`. The shape of the triples is
+the same, but the IRIs differ: Freiburg's is `osm2rdfgeom:osmway_123`, Sophox's is `<https://www.openstreetmap.org/geom/way/123>`
+(`.../geom/relation/ID` for relations). It is written in full, since the `/` of `osmgeom:way/123` would need escaping in a
+prefixed name:
 
 ```turtle
 osmway:123
@@ -61,15 +66,24 @@ geo:asWKT "POLYGON((20 10,20.5 10,20.5 10.5,20 10.5,20 10))"^^geo:wktLiteral.
   (building, landuse, natural=water, ... but not highway or barrier=fence; `area=yes`/`no` overrides), else a
   `LINESTRING`. Consecutive nodes at the same place count once.
 * A relation of `type=multipolygon` or `boundary` is a `POLYGON`, or a `MULTIPOLYGON` for several outer rings, made by
-  osmflow's `Locator::multi_polygon` from its ways with a role of `outer`, `inner` or none, joined into rings.
+  osmflow's `Locator::multi_polygon` from its ways joined into rings. Only ways with a role of `outer`, `inner` or none
+  are used; other roles (`label`, `subarea`...) are ignored. Roles decide nothing else: a ring inside another is a hole
+  whatever it is called. A multipolygon that has a member way that is not in the file gets no geometry, since its area
+  would be wrong.
 * Any other relation is a `GEOMETRYCOLLECTION` of its member nodes (points) and member ways (lines), without relation
-  members. It is left out when empty.
+  members. It is left out when empty. Unlike a multipolygon, it is written without the members that are not in the file
+  (as in an extract), and counted as `geometry_partial`. A member listed twice is in it twice.
+* The polygon of a single way is not validated: a ring that crosses itself is written as it is. QLever indexes it.
 * WKT is `lon lat`, with at most 7 decimals and no trailing zeros, and is not simplified. It is one line, and so are
   all statements: the files have no blank nodes, no multi-line literals, and the prefixes are at the top of each file,
   as QLever's parallel parser needs.
 * A geometry that cannot be built, because a node or a member way is not in the file, a line has one place only, or
   member ways make no ring, is left out, and counted in the run statistics as `geometry_missing_data` or
   `geometry_invalid`. The rest of the object is written.
+* Big geometries are never left out unless `--max-geometry-bytes` says so: country boundaries are the most valuable
+  ones. The run statistics have the length of the largest WKT literal and its object (`largest_geometry_bytes`,
+  `largest_geometry`; 3.8 MB, relation 8633581, on us-west), and a warning is logged for one over 64 MiB. Each is
+  one line of one statement, which QLever's `PARSER_BUFFER_SIZE` must hold.
 
 On the us-west extract, geometries make the output 2.1 times larger (6.0 GB, from 2.8 GB) and the conversion 2.2 times
 slower (124 s, from 56 s).

@@ -49,7 +49,9 @@ osmway:123  osmm:loc "Point(lon lat)"^^geo:wktLiteral ;   # unchanged: represent
 - **Ways and relations:** `geo:hasGeometry` points to `osmgeom:way/ID` or `osmgeom:relation/ID`, where `osmgeom:` = `https://www.openstreetmap.org/geom/`.
   - These are numeric-suffix IRIs, so QLever's `ENCODE_AS_ID` stores them as 64-bit IDs, like `osmnode:`/`osmway:`/`osmrel:`.
 - **Area rules:** osmflow's `AreaRules::default()`, which follows the common OSM area tag rules (`building`, `landuse`, `natural=water`, ... but not `highway` except a few values, and `area=yes`/`no` overrides). Only a closed way of four nodes or more can be a polygon. Multipolygon rings are assembled with osmflow's `Locator::multi_polygon`, from the member ways with role `outer`, `inner` or none.
-- **Other relations:** a `GEOMETRYCOLLECTION` of member node points and member way lines. Relation members are skipped, and members missing from the file are left out.
+- **Other relations:** a `GEOMETRYCOLLECTION` of member node points and member way lines. Relation members are skipped, and members missing from the file are left out (counted as `geometry_partial`). A multipolygon with a missing member way gets no geometry instead. Single-way polygons are not validated (a ring that crosses itself passes through); multipolygons use only member ways with role `outer`, `inner` or none.
+- **IRIs differ from Freiburg's** (`osm2rdfgeom:osmway_123`), though the triples have the same shape; queries that name geometry IRIs must be rewritten, and those that go through `geo:hasGeometry/geo:asWKT` work as they are.
+- **Big geometries are kept** unless `--max-geometry-bytes` is given. On us-west the largest WKT literal is 3.8 MB (relation 8633581); the run statistics report it, and a warning is logged over 64 MiB.
 - **Output:** WKT is `lon lat`, at most 7 decimals, no trailing zeros, no simplification, on one line. A geometry that cannot be built (a missing node, a line of one place, rings that do not close) is left out and counted in the run statistics; the rest of the object is still written.
 - **Size (us-west extract, 2.7 GB PBF):** 32.7 million geometries make the TTL 2.1 times larger (6.0 GB gzipped at level 3, from 2.8 GB) and the conversion 2.2 times slower (124 s, from 56 s).
 - **No precomputed spatial relations.** That is the main reason Freiburg's dump is so large.
@@ -96,7 +98,7 @@ To do:
 
 1. **Geometries** (done), as in the [Schema](#schema-adding-full-geometries-the-way-the-qlever-team-does) section; `--skip-geometry` turns them off.
    - Way geometry is built in the same pass as `osmm:loc`.
-   - Relation geometry needs member way node lists. A first pass over the relations finds the ways they use, and the pass over ways keeps their node lists (delta and varint coded, about 80 bytes a way with its point; 114 MB for the 1.4 million of us-west, so about 8 GB for the planet's ~100 million).
+   - Relation geometry needs member way node lists. A first pass over the relations finds the ways they use, and the pass over ways keeps their node lists (delta and varint coded: about 80 bytes a way in all, 32 for its ID, point and offset and about 48 of node IDs; 114 MB for the 1.4 million of us-west, so about 8 GB for the planet's ~100 million). History files are not supported.
    - The rendering of each object (`osm2rdf::render`) takes plain data and a `Lookup` trait, so the updater reuses it.
 2. **Output for QLever's parallel parser:**
    - All `@prefix` lines at the start of the stream.
