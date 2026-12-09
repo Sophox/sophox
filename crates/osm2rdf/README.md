@@ -25,24 +25,85 @@ Options of `parse`:
 | `-s, --node-store <kind>` | `paged`                           | Where node locations are kept: `paged` (a file, about 55 GB for the planet), `dense` (a sparse file, fastest reads, 107 GB), or `memory` (about 30 bytes per node) |
 | `-c, --node-cache <file>` | `<output dir>/osm2rdf-nodes.cache` | The file of the `paged` and `dense` stores, which stays after the run                                              |
 | `--add-rel-loc[=<bool>]`  | `true`                            | Give relations an `osmm:loc`, as `updateRelLoc.py` does; `--add-rel-loc=false` leaves it out                      |
+| `--skip-geometry`         | off                               | Do not give ways and relations a full geometry (see [Geometries](#geometries))                                    |
 | `--skip-way-geo`          | off                               | Do not give ways an `osmm:loc` (Python: `--skip-way-geo`)                                                         |
 | `-m, --max-file-size <MB>` | `100`                            | Uncompressed size after which an output file is closed                                                            |
 | `-w, --workers <n>`       | CPUs - 2                          | Threads that read and convert the file; 0 is one                                                                  |
 | `--writers <n>`           | `4`                               | Threads that compress and write the files                                                                         |
+| `--gzip-level <0-9>`      | `3`                               | Compression of the files. On us-west, 1 was 20% faster to convert, with files a third larger                      |
 
-The file is read in passes with [osmflow](https://crates.io/crates/osmflow): with `--add-rel-loc`, a scan of the
-relations for the IDs of the ways they use; then all node locations go to the node store; then nodes and ways are
-converted in parallel; then the relations, which need the points of those ways. `--add-rel-loc` keeps one point
-(24 bytes) for each way that a relation uses, not for all of the planet's ways, in a sorted array with no locks. Without
-it, a single pass converts everything. The input must be sorted by type and ID, as published files are, or be small
-enough to sort in memory.
+The file is read in passes with [osmflow](https://crates.io/crates/osmflow): with `--add-rel-loc` or geometries, a scan
+of the relations for the IDs of the ways they use; then all node locations go to the node store; then nodes and ways are
+converted in parallel; then the relations, which need the points and nodes of those ways. For each way that a relation
+uses (not all of the planet's ways), a sorted array with no locks keeps its point (16 bytes, for `--add-rel-loc`), and
+its node IDs, delta and varint coded in big buffers with an 8 byte offset per way (for geometries). On the us-west
+extract (1.4 million such ways) that is 114 MB, about 80 bytes a way, which makes about 8 GB for the planet's ~100
+million. Without these options, a single pass converts everything. The input must be sorted by type and ID, as
+published files are, or be small enough to sort in memory.
+
+## Geometries
+
+Ways and relations get a full geometry, as [Freiburg's osm2rdf](https://github.com/ad-freiburg/osm2rdf) writes them
+(`qlever.dev/osm-planet`), with the geometry IRI written in full, since the `/` of `osmgeom:way/123` would need escaping
+in a prefixed name:
+
+```turtle
+osmway:123
+osmm:loc "Point(20.5 10.0)"^^geo:wktLiteral;
+geo:hasGeometry <https://www.openstreetmap.org/geom/way/123>;
+...
+<https://www.openstreetmap.org/geom/way/123>
+geo:asWKT "POLYGON((20 10,20.5 10,20.5 10.5,20 10.5,20 10))"^^geo:wktLiteral.
+```
+
+* `osmm:loc` stays as it was, and nodes get no geometry node.
+* A way is a `POLYGON` if it is closed (four nodes or more) and its tags make it an area, by osmflow's `AreaRules`
+  (building, landuse, natural=water, ... but not highway or barrier=fence; `area=yes`/`no` overrides), else a
+  `LINESTRING`. Consecutive nodes at the same place count once.
+* A relation of `type=multipolygon` or `boundary` is a `POLYGON`, or a `MULTIPOLYGON` for several outer rings, made by
+  osmflow's `Locator::multi_polygon` from its ways with a role of `outer`, `inner` or none, joined into rings.
+* Any other relation is a `GEOMETRYCOLLECTION` of its member nodes (points) and member ways (lines), without relation
+  members. It is left out when empty.
+* WKT is `lon lat`, with at most 7 decimals and no trailing zeros, and is not simplified. It is one line, and so are
+  all statements: the files have no blank nodes, no multi-line literals, and the prefixes are at the top of each file,
+  as QLever's parallel parser needs.
+* A geometry that cannot be built, because a node or a member way is not in the file, a line has one place only, or
+  member ways make no ring, is left out, and counted in the run statistics as `geometry_missing_data` or
+  `geometry_invalid`. The rest of the object is written.
+
+On the us-west extract, geometries make the output 2.1 times larger (6.0 GB, from 2.8 GB) and the conversion 2.2 times
+slower (124 s, from 56 s).
+
+## Using the rendering from other code
+
+`render` makes the statements of one object, from plain data, so that an updater reading osmChange files uses the same
+code as the PBF converter (`osmflow::osc` objects give a tag iterator, `refs: Vec<i64>`, `members()` and `Meta`, and
+`ElementInfo` converts from `&Meta`):
+
+```text
+use osm2rdf::render::{self, Lookup, Options};
+
+/// What a way or relation needs besides itself, from the updater's own state.
+trait Lookup {
+    fn node(&self, id: i64) -> Option<Location>;
+    fn way_nodes(&self, id: i64) -> Option<Cow<'_, [i64]>>;
+    fn way_point(&self, id: i64) -> Option<LatLon> { /* from way_nodes, unless overridden */ }
+}
+
+render::node(tags, location, &info) -> Option<StringBuf>;
+render::way(id, tags, &refs, &lookup, &opts, need_loc, &info) -> Rendered;
+render::relation(id, tags, members, &lookup, &opts, &info) -> Rendered;
+```
+
+`Rendered` has the `text` to write after the subject (`osmway:123\n`), the `osmm:loc` that was computed, and whether the
+geometry was written or why not; `Rendered::tally` adds these to `Stats`. `render::MemoryLookup` is a `Lookup` in memory.
 
 ## Relation to the Python importer
 
 `tests/fixtures/osm2rdf/src/sophox.osm` is a tiny extract that uses every encoding rule. CI converts it (as
 `dense_sophox.osm.pbf`) and compares the result two ways: with the insta snapshot of the expected TTL, and statement for
 statement with `tests/fixtures/osm2rdf/python/dense_sophox.ttl`, the Python importer's output for the same file (made with
-pyosmium 3.2 and shapely 1.7, with `--add-rel-loc=false`, since Python adds relation locations later). `osmm:loc:error`
+pyosmium 3.2 and shapely 1.7, with `--add-rel-loc=false --skip-geometry`, since Python adds relation locations later). `osmm:loc:error`
 texts are the ones production Blazegraph holds, such as
 `need at least two points for linestring (way_id=123) (RuntimeError)`.
 
@@ -53,8 +114,10 @@ The output follows `osm2rdf/osmutils.py`, `RdfHandler.py` and `RdfFileHandler.py
 * Output files are written by several threads and the objects in them come in no particular order, where Python
   keeps the file's order within each batch. The trailing `schema:dateModified` is the latest time among the files
   written so far, so with several writers it can differ from run to run.
-* Output files are compressed at level 3, as Python's, but are cut by size (`--max-file-size`) rather than by number of
-  statements (`--max-statements`).
+* Output files are compressed at level 3 by default, as Python's (`--gzip-level`), but are cut by size
+  (`--max-file-size`) rather than by number of statements (`--max-statements`).
+* Ways and relations have geometries, which the Python importer does not write: it needs `--skip-geometry` to give the
+  same output.
 * The node cache of the Python importer is not read or written: node locations are in osmflow's stores.
 * `update` (SPARQL updates) is not implemented.
 

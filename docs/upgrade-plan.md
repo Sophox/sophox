@@ -41,14 +41,17 @@ Sophox does the same, except for nodes:
 
 ```turtle
 osmway:123  osmm:loc "Point(lon lat)"^^geo:wktLiteral ;   # unchanged: representative point, used by the Map Editor
-            geo:hasGeometry osmgeom:way/123 .
-osmgeom:way/123  geo:asWKT "LINESTRING(...)"^^geo:wktLiteral .
+            geo:hasGeometry <https://www.openstreetmap.org/geom/way/123> .
+<https://www.openstreetmap.org/geom/way/123>  geo:asWKT "LINESTRING(...)"^^geo:wktLiteral .
 ```
 
 - **Nodes:** keep only `osmm:loc`, which is already a WKT point. A geometry node would add two triples per node and no information. Queries use `?node osmm:loc ?g` where Freiburg's use `geo:hasGeometry/geo:asWKT`.
 - **Ways and relations:** `geo:hasGeometry` points to `osmgeom:way/ID` or `osmgeom:relation/ID`, where `osmgeom:` = `https://www.openstreetmap.org/geom/`.
   - These are numeric-suffix IRIs, so QLever's `ENCODE_AS_ID` stores them as 64-bit IDs, like `osmnode:`/`osmway:`/`osmrel:`.
-- **Area rules:** osmflow's `AreaRules`, which follows the common OSM area tag rules. Multipolygon rings are assembled with osmflow's `Locator::multi_polygon`.
+- **Area rules:** osmflow's `AreaRules::default()`, which follows the common OSM area tag rules (`building`, `landuse`, `natural=water`, ... but not `highway` except a few values, and `area=yes`/`no` overrides). Only a closed way of four nodes or more can be a polygon. Multipolygon rings are assembled with osmflow's `Locator::multi_polygon`, from the member ways with role `outer`, `inner` or none.
+- **Other relations:** a `GEOMETRYCOLLECTION` of member node points and member way lines. Relation members are skipped, and members missing from the file are left out.
+- **Output:** WKT is `lon lat`, at most 7 decimals, no trailing zeros, no simplification, on one line. A geometry that cannot be built (a missing node, a line of one place, rings that do not close) is left out and counted in the run statistics; the rest of the object is still written.
+- **Size (us-west extract, 2.7 GB PBF):** 32.7 million geometries make the TTL 2.1 times larger (6.0 GB gzipped at level 3, from 2.8 GB) and the conversion 2.2 times slower (124 s, from 56 s).
 - **No precomputed spatial relations.** That is the main reason Freiburg's dump is so large.
 - **Inserted geometries work.** In `scripts/e2e.sh`, a polygon added by SPARQL UPDATE matched a `geof:sfContains` spatial join right away. Still to measure on a real region: whether these are slower until the next `rebuild-index`, because QLever writes its geo metadata only when it builds the index.
 - In SPARQL and Turtle, the `/` in `osmgeom:way/123` must be escaped (`osmgeom:way\/123`), so the importer writes full IRIs. Users reach geometries through `geo:hasGeometry/geo:asWKT` and never type these IRIs.
@@ -91,14 +94,16 @@ Done:
 
 To do:
 
-1. **Geometries,** as in the [Schema](#schema-adding-full-geometries-the-way-the-qlever-team-does) section.
+1. **Geometries** (done), as in the [Schema](#schema-adding-full-geometries-the-way-the-qlever-team-does) section; `--skip-geometry` turns them off.
    - Way geometry is built in the same pass as `osmm:loc`.
-   - Relation geometry needs member way node lists. Collect them in a first pass over ways restricted to ways that are relation members, as `--add-rel-loc` already does.
+   - Relation geometry needs member way node lists. A first pass over the relations finds the ways they use, and the pass over ways keeps their node lists (delta and varint coded, about 80 bytes a way with its point; 114 MB for the 1.4 million of us-west, so about 8 GB for the planet's ~100 million).
+   - The rendering of each object (`osm2rdf::render`) takes plain data and a `Lookup` trait, so the updater reuses it.
 2. **Output for QLever's parallel parser:**
    - All `@prefix` lines at the start of the stream.
    - No blank nodes; the Sophox schema has none.
    - Either only the first file carries the prefix header and the index is built from one `zcat 0*.ttl.gz` stream, or each file is its own stream in `MULTI_INPUT_JSON`. Pick whichever indexes faster in the small-region test.
-   - Use fast compression: gzip level 1, or zstd if QLever takes `zstdcat` as input.
+   - Compression: `--gzip-level` (default 3). On us-west with geometries, level 1 converted 20% faster (101 s, from 124 s) to files 32% larger (7.9 GB, from 6.0 GB), so it was left at 3; `zstd` is still to try if QLever takes `zstdcat` as input.
+   - Done: every file has its `@prefix` lines first, no blank nodes, no multi-line literals. Each file starts with the full prefix header, so a single stream of several files must drop the later headers (`grep -v '^@prefix'`, as `scripts/e2e.sh` does when it joins two); the small-region test still has to settle this against `MULTI_INPUT_JSON`.
 3. **Build the updater's state in the same pass,** so the updater can start right after indexing:
    - node locations (osmflow `PagedStore`, mmap, about 56 GB for the planet)
    - way → node list

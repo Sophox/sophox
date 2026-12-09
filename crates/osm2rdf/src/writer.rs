@@ -32,8 +32,9 @@ pub struct Writer {
 }
 
 impl Writer {
-    /// Starts the threads. A file is closed once its statements are over `max_file_size` bytes.
-    pub fn start(output_dir: &Path, max_file_size: usize, writers: usize) -> Self {
+    /// Starts the threads. A file is closed once its statements are over `max_file_size` bytes. Files are gzipped at
+    /// `level`, 0 to 9.
+    pub fn start(output_dir: &Path, max_file_size: usize, writers: usize, level: u32) -> Self {
         let (sender, batches) = sync_channel::<Vec<Statement>>(writers * 2);
         let (job_sender, jobs) = sync_channel::<Job>(writers);
         let jobs = Arc::new(Mutex::new(jobs));
@@ -49,7 +50,7 @@ impl Writer {
                 let dir = output_dir.to_path_buf();
                 thread::Builder::new()
                     .name(format!("gz_writer #{i}"))
-                    .spawn(move || write_files(&dir, &jobs))
+                    .spawn(move || write_files(&dir, &jobs, level))
                     .unwrap()
             })
             .collect();
@@ -118,7 +119,7 @@ fn cut_files(batches: &Receiver<Vec<Statement>>, jobs: &SyncSender<Job>, max_fil
     }
 }
 
-fn write_files(dir: &Path, jobs: &Mutex<Receiver<Job>>) -> io::Result<()> {
+fn write_files(dir: &Path, jobs: &Mutex<Receiver<Job>>, level: u32) -> io::Result<()> {
     loop {
         // Hold the lock only while waiting for a job
         let job = jobs.lock().unwrap().recv();
@@ -126,15 +127,16 @@ fn write_files(dir: &Path, jobs: &Mutex<Receiver<Job>>) -> io::Result<()> {
             return Ok(());
         };
         let path = dir.join(format!("osm-{:06}.ttl.gz", job.index));
-        write_file(&path, &job)?;
+        write_file(&path, &job, level)?;
     }
 }
 
-fn write_file(path: &PathBuf, job: &Job) -> io::Result<()> {
+fn write_file(path: &PathBuf, job: &Job, level: u32) -> io::Result<()> {
     info!("Creating {}", path.display());
-    // Level 3, as the Python importer compresses
+    // Level 1: fast, and QLever reads it as well
+    // (the Python importer compresses at level 3)
     let file = BufWriter::new(File::create(path)?);
-    let mut gz = GzEncoder::new(file, Compression::new(3));
+    let mut gz = GzEncoder::new(file, Compression::new(level));
     gz.write_all(rdf::file_header().as_bytes())?;
     for s in &job.statements {
         write!(gz, "{}:{}\n{}\n", s.elem, s.id, s.val)?;
@@ -187,7 +189,7 @@ mod tests {
     fn files_are_cut_by_size_and_numbered_from_one() {
         let dir = tempfile::tempdir().unwrap();
         // Each statement is over 100 bytes, so every one ends a file
-        let writer = Writer::start(dir.path(), 100, 2);
+        let writer = Writer::start(dir.path(), 100, 2, 3);
         writer
             .send(vec![
                 statement(1, 1_388_534_400_000),
@@ -231,14 +233,14 @@ mod tests {
     #[test]
     fn no_statements_no_files() {
         let dir = tempfile::tempdir().unwrap();
-        Writer::start(dir.path(), 100, 1).finish().unwrap();
+        Writer::start(dir.path(), 100, 1, 3).finish().unwrap();
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
     #[test]
     fn old_files_only_get_no_trailer() {
         let dir = tempfile::tempdir().unwrap();
-        let writer = Writer::start(dir.path(), 1 << 20, 1);
+        let writer = Writer::start(dir.path(), 1 << 20, 1, 3);
         writer.send(vec![statement(1, 1_000_000)]).unwrap();
         writer.finish().unwrap();
         let text = read(&dir.path().join("osm-000001.ttl.gz"));

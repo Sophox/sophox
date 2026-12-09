@@ -7,7 +7,7 @@
 //! 4. With `add_rel_loc` or `geometry`, the relations, in parallel, which need that data. Without them, they are part
 //!    of pass 3.
 //!
-//! The statements of each object are made by [`render`](crate::render), which an updater uses as well.
+//! The statements of each object are made by [`render`], which an updater uses as well.
 
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -344,6 +344,7 @@ pub fn parse(args: Args) -> anyhow::Result<Stats> {
     let Command::Parse {
         workers,
         writers,
+        gzip_level,
         input_file,
         output_dir,
         max_file_size,
@@ -370,7 +371,12 @@ pub fn parse(args: Args) -> anyhow::Result<Stats> {
         reader = reader.with_pool(std::sync::Arc::new(pool));
     }
 
-    let writer = Writer::start(&output_dir, max_file_size * 1024 * 1024, writers.max(1));
+    let writer = Writer::start(
+        &output_dir,
+        max_file_size * 1024 * 1024,
+        writers.max(1),
+        gzip_level,
+    );
     let sink = |batch| writer.send(batch);
 
     let result = if !opts.needs_nodes() {
