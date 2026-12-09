@@ -1,21 +1,21 @@
 ---
 source: tests/parser.rs
-expression: result
+expression: sorted(result)
 input_file: tests/fixtures/libosmium/examples_t_location_cache_way.osm.pbf
 ---
 [
-    Create {
+    Statement {
         elem: Way,
         id: 20,
         ts: 1388534400000,
         val: indoc! {r#"
             osmt:highway "primary";
+            osmm:isClosed "false"^^xsd:boolean;
+            osmm:loc:error "invalid location (ValueError)";
             osmm:type "w";
-            osmm:isClosed "true"^^xsd:boolean;
-            osmm:loc "Point(0 0)"^^geo:wktLiteral;
             osmm:version "1"^^xsd:integer;
             osmm:user "test";
-            osmm:timestamp "2014-01-01 00:00:00 UTC"^^xsd:dateTime;
+            osmm:timestamp "2014-01-01T00:00:00Z"^^xsd:dateTime;
             osmm:changeset "1"^^xsd:integer.
         "}#",
     },

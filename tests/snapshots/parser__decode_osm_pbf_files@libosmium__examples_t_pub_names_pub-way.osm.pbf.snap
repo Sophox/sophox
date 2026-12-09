@@ -1,16 +1,10 @@
 ---
 source: tests/parser.rs
-expression: result
+expression: sorted(result)
 input_file: tests/fixtures/libosmium/examples_t_pub_names_pub-way.osm.pbf
 ---
 [
-    Skip,
-    Skip,
-    Skip,
-    Skip,
-    Skip,
-    Skip,
-    Create {
+    Statement {
         elem: Way,
         id: 40948654,
         ts: 1253179661000,
@@ -18,12 +12,12 @@ input_file: tests/fixtures/libosmium/examples_t_pub_names_pub-way.osm.pbf
             osmt:name "Vereinsheim";
             osmt:amenity "pub";
             osmt:building "yes";
-            osmm:type "w";
             osmm:isClosed "true"^^xsd:boolean;
-            osmm:loc "Point(53.565628288220026 8.572885777202194)"^^geo:wktLiteral;
+            osmm:loc "Point(8.5729218 53.5656176)"^^geo:wktLiteral;
+            osmm:type "w";
             osmm:version "2"^^xsd:integer;
             osmm:user "42429";
-            osmm:timestamp "2009-09-17 09:27:41 UTC"^^xsd:dateTime;
+            osmm:timestamp "2009-09-17T09:27:41Z"^^xsd:dateTime;
             osmm:changeset "2509937"^^xsd:integer.
         "}#",
     },

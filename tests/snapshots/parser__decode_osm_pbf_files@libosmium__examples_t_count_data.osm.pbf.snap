@@ -1,35 +1,35 @@
 ---
 source: tests/parser.rs
-expression: result
+expression: sorted(result)
 input_file: tests/fixtures/libosmium/examples_t_count_data.osm.pbf
 ---
 [
-    Skip,
-    Skip,
-    Create {
+    Statement {
         elem: Way,
         id: 10,
         ts: 946721472000,
         val: indoc! {r#"
-            osmm:type "w";
             osmm:isClosed "false"^^xsd:boolean;
-            osmm:loc "Point(51.0280084451791 13.725017762614888)"^^geo:wktLiteral;
+            osmm:loc "Point(13.7252197 51.0271601)"^^geo:wktLiteral;
+            osmm:type "w";
             osmm:version "1"^^xsd:integer;
             osmm:user "test";
-            osmm:timestamp "2000-01-01 10:11:12 UTC"^^xsd:dateTime;
+            osmm:timestamp "2000-01-01T10:11:12Z"^^xsd:dateTime;
             osmm:changeset "1"^^xsd:integer.
         "}#",
     },
-    Create {
+    Statement {
         elem: Relation,
         id: 20,
         ts: 946721472000,
         val: indoc! {r#"
-            osmm:type "r";
             osmm:has osmway:10;
+            osmway:10 "";
+            osmm:loc "Point(13.7252197 51.0271601)"^^geo:wktLiteral;
+            osmm:type "r";
             osmm:version "1"^^xsd:integer;
             osmm:user "test";
-            osmm:timestamp "2000-01-01 10:11:12 UTC"^^xsd:dateTime;
+            osmm:timestamp "2000-01-01T10:11:12Z"^^xsd:dateTime;
             osmm:changeset "1"^^xsd:integer.
         "}#",
     },

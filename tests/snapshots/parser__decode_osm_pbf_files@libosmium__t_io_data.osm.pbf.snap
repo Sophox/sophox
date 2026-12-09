@@ -1,8 +1,6 @@
 ---
 source: tests/parser.rs
-expression: result
+expression: sorted(result)
 input_file: tests/fixtures/libosmium/t_io_data.osm.pbf
 ---
-[
-    Skip,
-]
+[]

@@ -1,14 +1,10 @@
 ---
 source: tests/parser.rs
-expression: result
+expression: sorted(result)
 input_file: tests/fixtures/libosmium/examples_t_amenity_list_area.osm.pbf
 ---
 [
-    Skip,
-    Skip,
-    Skip,
-    Skip,
-    Create {
+    Statement {
         elem: Way,
         id: 274425514,
         ts: 1471461400000,
@@ -17,12 +13,12 @@ input_file: tests/fixtures/libosmium/examples_t_amenity_list_area.osm.pbf
             osmt:building "house";
             osmt:cuisine "american";
             osmt:name "Seamen's Club";
-            osmm:type "w";
             osmm:isClosed "true"^^xsd:boolean;
-            osmm:loc "Point(53.56017820787392 8.5839141731814)"^^geo:wktLiteral;
+            osmm:loc "Point(8.5837933 53.5602544)"^^geo:wktLiteral;
+            osmm:type "w";
             osmm:version "4"^^xsd:integer;
             osmm:user "Lutalica_1974";
-            osmm:timestamp "2016-08-17 19:16:40 UTC"^^xsd:dateTime;
+            osmm:timestamp "2016-08-17T19:16:40Z"^^xsd:dateTime;
             osmm:changeset "41519398"^^xsd:integer.
         "}#",
     },
