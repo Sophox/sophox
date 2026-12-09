@@ -4,14 +4,15 @@ version = "0.3.1"
 description = "A tool to convert OpenStreetMap database dump into RDF TTL files for injesting into an RDF database"
 authors = ["Yuri Astrakhan <YuriAstrakhan@gmail.com>"]
 repository = "https://github.com/nyurik/osm2rdf"
-edition = "2021"
+edition = "2024"
 license = "MIT OR Apache-2.0"
 keywords = ["osm", "rdf", "openstreetmap", "ttl"]
 categories = ["database", "science::geo "]
-rust-version = "1.71.0"
+rust-version = "1.90"
 exclude = ["/tests/fixtures", "/tests/snapshots"]
 
 [lib]
+
 name = "osm2rdf"
 
 [[bin]]
@@ -20,30 +21,20 @@ path = "src/bin/main.rs"
 
 
 [dependencies]
-anyhow = "1"
-bytesize = "1"
-chrono = "0.4"
-clap = { version = "4", features = ["derive"] }
-env_logger = "0.10"
-flate2 = "1"
-geo = "0.26"
-json = "0.12"
-lazy_static = "1"
-log = "0.4"
-osmnodecache = "0.8"
-osmpbf = "0.3"
-path-absolutize = "3"
-percent-encoding = "2"
-rayon = "1"
-regex = "1"
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive", "env"] }
+flate2 = "1.1.11"
+env_logger = "0.11"
+geo = "0.34.0"
+log = "0.4.35"
+osmflow = { version = "0.15", default-features = false, features = ["geometry"] }
+percent-encoding = "2.3.2"
+regex = "1.13.2"
 
 [dev-dependencies]
-cargo-husky = { version = "1", features = ["user-hooks"], default-features = false }
-insta = { version = "1", features = ["yaml", "redactions", "glob", "json"] }
-osmpbf = "0.3"
-rand = "0.8"
-rayon = "1"
-temp-dir = "0.1"
+cargo-husky = { version = "1.5.0", features = ["user-hooks"], default-features = false }
+insta = { version = "1.49.0", features = ["yaml", "redactions", "glob", "json"] }
+tempfile = { version = "3.27.0", default-features = false }
 
 [profile.dev.package]
 insta.opt-level = 3

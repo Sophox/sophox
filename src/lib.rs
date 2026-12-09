@@ -3,13 +3,15 @@
 use std::path::PathBuf;
 
 use anyhow::bail;
-use clap::{Parser, Subcommand};
+use clap::{ArgAction, Parser, Subcommand, ValueEnum};
 
+pub mod geom;
 pub mod parser;
+pub mod rdf;
 pub mod str_builder;
 pub mod utils;
+pub mod writer;
 
-// group = ArgGroup::with_name("cache").required(true)
 // const PLANET_URL: &str = "https://planet.openstreetmap.org/replication/minute";
 
 #[derive(Parser, Debug)]
@@ -20,16 +22,19 @@ pub struct Args {
     #[allow(dead_code)]
     pub verbose: bool,
 
-    /// File for planet-size node cache.
-    #[arg(short, long, group = "cache", value_name = "file")]
-    pub planet_cache: Option<PathBuf>,
-
-    /// File for node cache for small extracts.
-    #[arg(short, long, group = "cache", value_name = "file")]
-    pub small_cache: Option<PathBuf>,
-
     #[command(subcommand)]
     pub cmd: Command,
+}
+
+/// Where the locations of nodes are kept, for the ways and relations that need them.
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NodeStoreKind {
+    /// A file of about 5 bytes per node, 55 GB for the planet, that takes memory for what it uses. For any size.
+    Paged,
+    /// A sparse file of 8 bytes for every node ID, 107 GB for the planet: the fastest to read, if it fits in memory.
+    Dense,
+    /// A hash map in memory, about 30 bytes per node: for small extracts.
+    Memory,
 }
 
 #[derive(Subcommand, Debug)]
@@ -39,9 +44,36 @@ pub enum Command {
         /// Approximate maximum uncompressed file size, in MB, per output file.
         #[arg(short, long, default_value = "100")]
         max_file_size: usize,
-        /// Number of worker threads to run, or 0 to disables multithreading. Defaults to number of logical CPUs.
+        /// Number of threads that read and convert the file, or 0 for just one. Defaults to the number of logical
+        /// CPUs, less two.
         #[arg(short, long)]
         workers: Option<usize>,
+        /// Number of threads that compress and write the output files.
+        #[arg(long, default_value = "4")]
+        writers: usize,
+        /// Where node locations are kept while the file is converted.
+        #[arg(short = 's', long, value_enum, default_value = "paged")]
+        node_store: NodeStoreKind,
+        /// The file of the `paged` and `dense` node stores, which stays after the run. Defaults to
+        /// `osm2rdf-nodes.cache` in the output directory. A store that is already loaded is not reused.
+        #[arg(short = 'c', long, value_name = "file")]
+        node_cache: Option<PathBuf>,
+        /// Do not give ways an `osmm:loc`, a point on the way. This leaves out loading node locations, unless
+        /// `--add-rel-loc` needs them.
+        #[arg(long)]
+        skip_way_geo: bool,
+        /// Give relations an `osmm:loc`, the centroid of the locations of their member nodes and the points of their
+        /// member ways, as `updateRelLoc.py` does. Relations with relation members get none.
+        #[arg(
+            long,
+            default_value_t = true,
+            action = ArgAction::Set,
+            num_args = 0..=1,
+            require_equals = true,
+            default_missing_value = "true",
+            value_name = "bool"
+        )]
+        add_rel_loc: bool,
         /// OSM input PBF file
         input_file: PathBuf,
         /// Output directory

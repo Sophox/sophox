@@ -1,0 +1,285 @@
+//! The RDF (Turtle) encoding of OSM objects, as the production Python importer (`osm2rdf/osmutils.py`,
+//! `RdfHandler.py` and `RdfFileHandler.py`) writes it. It knows nothing about where objects come from, so a SPARQL
+//! update mode can use it as well.
+
+use std::fmt::Write as _;
+
+use osmflow::Member;
+
+use crate::str_builder::{StringBuf, XsdBoolean, XsdDateTime, XsdPoint, XsdRelMember, XsdStr};
+use crate::utils::{Element, ElementInfo};
+
+//noinspection HttpUrlsUsage
+pub static PREFIXES: &[&str] = &[
+    // Wikidata
+    "prefix wd: <http://www.wikidata.org/entity/>",
+    "prefix xsd: <http://www.w3.org/2001/XMLSchema#>",
+    "prefix geo: <http://www.opengis.net/ont/geosparql#>",
+    "prefix schema: <http://schema.org/>",
+    // OSM
+    "prefix osmroot: <https://www.openstreetmap.org>",
+    "prefix osmnode: <https://www.openstreetmap.org/node/>",
+    "prefix osmway: <https://www.openstreetmap.org/way/>",
+    "prefix osmrel: <https://www.openstreetmap.org/relation/>",
+    "prefix osmt: <https://wiki.openstreetmap.org/wiki/Key:>",
+    "prefix osmm: <https://www.openstreetmap.org/meta/>",
+];
+
+/// A point in degrees, as the Python importer writes `osmm:loc`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LatLon {
+    pub lat: f64,
+    pub lon: f64,
+}
+
+/// The text at the start of every file: the prefixes, one per line as `@prefix wd: <...> .`, and an empty line.
+pub fn file_header() -> String {
+    let mut header = String::new();
+    for prefix in PREFIXES {
+        writeln!(header, "@{prefix} .").unwrap();
+    }
+    header.push('\n');
+    header
+}
+
+/// The statement ending a file, with the latest modification time seen so far, or `None` for a time not after the year
+/// 2000, such as the epoch, which means that no object had one. Like the Python importer, it has no trailing newline.
+pub fn date_modified_trailer(milli_timestamp: i64) -> Option<String> {
+    // 2001-01-01T00:00:00Z
+    if milli_timestamp < 978_307_200_000 {
+        return None;
+    }
+    Some(format!(
+        "\nosmroot: schema:dateModified {} .",
+        XsdDateTime(milli_timestamp)
+    ))
+}
+
+/// Why a way has no `osmm:loc`, as the Python importer's `loc_err` words it: the error's message and its Python type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocError {
+    /// A node of the way has no location.
+    InvalidLocation,
+    /// A line needs two different points.
+    TooFewPoints,
+}
+
+impl LocError {
+    fn message(self) -> &'static str {
+        match self {
+            LocError::InvalidLocation => "invalid location (ValueError)",
+            LocError::TooFewPoints => {
+                "geometry error: need at least two points for linestring (RuntimeError)"
+            }
+        }
+    }
+}
+
+/// The statements of a node, or `None` for a node without tags, which is not stored.
+///
+/// Like the Python importer, a node whose only tags are skipped ones (`created_by`) is stored with its metadata but
+/// without `osmm:loc`.
+pub fn node<'t>(
+    tags: impl Iterator<Item = (&'t str, &'t str)>,
+    loc: LatLon,
+    info: &ElementInfo,
+) -> Option<StringBuf> {
+    let mut tags = tags.peekable();
+    tags.peek()?;
+    let mut value = StringBuf::default();
+    value.add_tags(tags);
+    if !value.is_empty() {
+        value.add_value(
+            "osmm:loc",
+            XsdPoint {
+                lat: loc.lat,
+                lon: loc.lon,
+            },
+        );
+    }
+    Some(value.finalize(Element::Node, info))
+}
+
+/// The statements of a way. `loc` is the point on the way, or why there is none.
+pub fn way<'t>(
+    tags: impl Iterator<Item = (&'t str, &'t str)>,
+    is_closed: bool,
+    loc: Option<Result<LatLon, LocError>>,
+    info: &ElementInfo,
+) -> StringBuf {
+    let mut value = StringBuf::default();
+    value.add_tags(tags);
+    value.add_value("osmm:isClosed", XsdBoolean(is_closed));
+    match loc {
+        Some(Ok(p)) => value.add_value(
+            "osmm:loc",
+            XsdPoint {
+                lat: p.lat,
+                lon: p.lon,
+            },
+        ),
+        Some(Err(e)) => value.add_value("osmm:loc:error", XsdStr(e.message())),
+        None => {}
+    }
+    value.finalize(Element::Way, info)
+}
+
+/// The statements of a relation. Each member gives two: the relation `osmm:has` the member, and the member's role,
+/// which is also written when empty:
+///
+/// ```text
+/// osmrel:123  osmm:has    osmway:456
+/// osmrel:123  osmway:456  "inner"
+/// ```
+pub fn relation<'t, 'm>(
+    tags: impl Iterator<Item = (&'t str, &'t str)>,
+    members: impl Iterator<Item = Member<'m>>,
+    loc: Option<LatLon>,
+    info: &ElementInfo,
+) -> StringBuf {
+    let mut value = StringBuf::default();
+    value.add_tags(tags);
+    for member in members {
+        value.add_value("osmm:has", XsdRelMember(&member));
+        value.add_value(XsdRelMember(&member), XsdStr(member.role));
+    }
+    if let Some(p) = loc {
+        value.add_value(
+            "osmm:loc",
+            XsdPoint {
+                lat: p.lat,
+                lon: p.lon,
+            },
+        );
+    }
+    value.finalize(Element::Relation, info)
+}
+
+#[cfg(test)]
+mod tests {
+    use osmflow::MemberType;
+
+    use super::*;
+
+    const INFO: ElementInfo<'static> = ElementInfo {
+        is_deleted: false,
+        version: 3,
+        user: "a \"user\"",
+        milli_timestamp: 1_388_534_400_123,
+        changeset: 77,
+    };
+    const META: &str = "osmm:type \"n\";\nosmm:version \"3\"^^xsd:integer;\nosmm:user \"a \\\"user\\\"\";\nosmm:timestamp \"2014-01-01T00:00:00Z\"^^xsd:dateTime;\nosmm:changeset \"77\"^^xsd:integer.\n";
+
+    #[test]
+    fn header_lists_prefixes_with_a_space_before_the_dot() {
+        let header = file_header();
+        assert!(header.starts_with("@prefix wd: <http://www.wikidata.org/entity/> .\n"));
+        assert!(header.ends_with("@prefix osmm: <https://www.openstreetmap.org/meta/> .\n\n"));
+        assert_eq!(header.lines().count(), PREFIXES.len() + 1);
+    }
+
+    #[test]
+    fn trailer_needs_a_time_after_2000() {
+        assert_eq!(
+            date_modified_trailer(1_388_534_400_000).unwrap(),
+            "\nosmroot: schema:dateModified \"2014-01-01T00:00:00Z\"^^xsd:dateTime ."
+        );
+        assert_eq!(date_modified_trailer(0), None);
+        // the last second of 2000
+        assert_eq!(date_modified_trailer(978_307_199_000), None);
+        assert!(date_modified_trailer(978_307_200_000).is_some());
+    }
+
+    #[test]
+    fn nodes() {
+        let loc = LatLon { lat: 1.0, lon: 1.4 };
+        let tagged = node([("amenity", "pub")].into_iter(), loc, &INFO).unwrap();
+        assert_eq!(
+            tagged.buf,
+            format!("osmt:amenity \"pub\";\nosmm:loc \"Point(1.4 1.0)\"^^geo:wktLiteral;\n{META}")
+        );
+        // no tags: not stored
+        assert!(node(std::iter::empty(), loc, &INFO).is_none());
+        // only a skipped tag: stored, as the Python importer does, but with no location
+        let created_by = node([("created_by", "x")].into_iter(), loc, &INFO).unwrap();
+        assert_eq!(created_by.buf, META);
+    }
+
+    #[test]
+    fn ways() {
+        let loc = LatLon { lat: 2.0, lon: 1.0 };
+        let way = |is_closed, loc| way([("highway", "x")].into_iter(), is_closed, loc, &INFO).buf;
+        let tail = META.replace("\"n\"", "\"w\"");
+        assert_eq!(
+            way(true, Some(Ok(loc))),
+            format!(
+                "osmt:highway \"x\";\nosmm:isClosed \"true\"^^xsd:boolean;\nosmm:loc \"Point(1.0 2.0)\"^^geo:wktLiteral;\n{tail}"
+            )
+        );
+        assert_eq!(
+            way(false, Some(Err(LocError::InvalidLocation))),
+            format!(
+                "osmt:highway \"x\";\nosmm:isClosed \"false\"^^xsd:boolean;\nosmm:loc:error \"invalid location (ValueError)\";\n{tail}"
+            )
+        );
+        assert_eq!(
+            way(false, Some(Err(LocError::TooFewPoints))),
+            format!(
+                "osmt:highway \"x\";\nosmm:isClosed \"false\"^^xsd:boolean;\nosmm:loc:error \"geometry error: need at least two points for linestring (RuntimeError)\";\n{tail}"
+            )
+        );
+        // no location asked for
+        assert_eq!(
+            way(false, None),
+            format!("osmt:highway \"x\";\nosmm:isClosed \"false\"^^xsd:boolean;\n{tail}")
+        );
+    }
+
+    #[test]
+    fn relations_have_a_role_statement_for_every_member_even_empty() {
+        let members = [
+            Member {
+                kind: MemberType::Way,
+                id: 20,
+                role: "outer",
+            },
+            Member {
+                kind: MemberType::Node,
+                id: 5,
+                role: "",
+            },
+            Member {
+                kind: MemberType::Relation,
+                id: 6,
+                role: "a\"b",
+            },
+        ];
+        let rel = relation(
+            [("type", "x")].into_iter(),
+            members.into_iter(),
+            Some(LatLon { lat: 1.0, lon: 2.0 }),
+            &INFO,
+        );
+        assert_eq!(
+            rel.buf,
+            format!(
+                "osmt:type \"x\";\nosmm:has osmway:20;\nosmway:20 \"outer\";\nosmm:has osmnode:5;\nosmnode:5 \"\";\nosmm:has osmrel:6;\nosmrel:6 \"a\\\"b\";\nosmm:loc \"Point(2.0 1.0)\"^^geo:wktLiteral;\n{}",
+                META.replace("\"n\"", "\"r\"")
+            )
+        );
+    }
+
+    #[test]
+    fn missing_metadata_is_written_as_osmium_gives_it() {
+        let info = ElementInfo::default();
+        let n = node(
+            [("a", "b")].into_iter(),
+            LatLon { lat: 0.0, lon: 0.0 },
+            &info,
+        )
+        .unwrap();
+        assert!(n.buf.ends_with(
+            "osmm:version \"0\"^^xsd:integer;\nosmm:user \"\";\nosmm:timestamp \"1970-01-01T00:00:00Z\"^^xsd:dateTime;\nosmm:changeset \"0\"^^xsd:integer.\n"
+        ));
+    }
+}
