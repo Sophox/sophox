@@ -4,6 +4,7 @@
 
 use std::fmt::Write as _;
 
+use geo::Geometry;
 use osmflow::Member;
 
 use crate::str_builder::{StringBuf, XsdBoolean, XsdDateTime, XsdPoint, XsdRelMember, XsdStr};
@@ -101,16 +102,29 @@ pub fn node<'t>(
     Some(value.finalize(Element::Node, info))
 }
 
-/// The statements of a way. `loc` is the point on the way, or why there is none. `geometry` is the WKT of the way's full
-/// geometry, which becomes a node of its own, the `geo:hasGeometry` of the way.
+/// What became of a geometry given to [`way`] or [`relation`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GeometryText {
+    /// There was none.
+    Absent,
+    /// It was written, as WKT of this many bytes.
+    Written(usize),
+    /// Its WKT would have been this many bytes, over the maximum, so it was left out.
+    TooLarge(usize),
+}
+
+/// The statements of a way. `loc` is the point on the way, or why there is none. `geometry` is the way's full
+/// geometry, which becomes a node of its own, the `geo:hasGeometry` of the way, unless its WKT is over `max_geometry`
+/// bytes.
 pub fn way<'t>(
     id: i64,
     tags: impl Iterator<Item = (&'t str, &'t str)>,
     is_closed: bool,
     loc: Option<Result<LatLon, LocError>>,
-    geometry: Option<&str>,
+    geometry: Option<&Geometry<f64>>,
+    max_geometry: usize,
     info: &ElementInfo,
-) -> StringBuf {
+) -> (StringBuf, GeometryText) {
     let mut value = StringBuf::default();
     value.add_tags(tags);
     value.add_value("osmm:isClosed", XsdBoolean(is_closed));
@@ -125,7 +139,7 @@ pub fn way<'t>(
         Some(Err(e)) => value.add_value("osmm:loc:error", XsdStr(&e.message(id))),
         None => {}
     }
-    finish(value, Element::Way, id, geometry, info)
+    finish(value, Element::Way, id, geometry, max_geometry, info)
 }
 
 /// Ends the object's statements, with the link to its geometry in them if there is one, and then the geometry's.
@@ -133,17 +147,28 @@ fn finish(
     mut value: StringBuf,
     element: Element,
     id: i64,
-    geometry: Option<&str>,
+    geometry: Option<&Geometry<f64>>,
+    max_geometry: usize,
     info: &ElementInfo,
-) -> StringBuf {
+) -> (StringBuf, GeometryText) {
+    let link_at = value.len();
     if geometry.is_some() {
         value.add_has_geometry(element, id);
     }
+    let link_len = value.len() - link_at;
     let mut value = value.finalize(element, info);
-    if let Some(wkt) = geometry {
-        value.add_geometry_node(element, id, wkt);
+    let Some(geometry) = geometry else {
+        return (value, GeometryText::Absent);
+    };
+    let node_at = value.len();
+    let len = value.add_geometry_node(element, id, geometry);
+    if len > max_geometry {
+        // Too large: take back the node and the link to it
+        value.truncate(node_at);
+        value.buf.replace_range(link_at..link_at + link_len, "");
+        return (value, GeometryText::TooLarge(len));
     }
-    value
+    (value, GeometryText::Written(len))
 }
 
 /// The statements of a relation. Each member gives two: the relation `osmm:has` the member, and the member's role,
@@ -160,9 +185,10 @@ pub fn relation<'t, 'm>(
     tags: impl Iterator<Item = (&'t str, &'t str)>,
     members: impl Iterator<Item = Member<'m>>,
     loc: Option<LatLon>,
-    geometry: Option<&str>,
+    geometry: Option<&Geometry<f64>>,
+    max_geometry: usize,
     info: &ElementInfo,
-) -> StringBuf {
+) -> (StringBuf, GeometryText) {
     let mut value = StringBuf::default();
     value.add_tags(tags);
     for member in members {
@@ -178,11 +204,12 @@ pub fn relation<'t, 'm>(
             },
         );
     }
-    finish(value, Element::Relation, id, geometry, info)
+    finish(value, Element::Relation, id, geometry, max_geometry, info)
 }
 
 #[cfg(test)]
 mod tests {
+    use geo::LineString;
     use osmflow::MemberType;
 
     use super::*;
@@ -241,8 +268,10 @@ mod tests {
                 is_closed,
                 loc,
                 None,
+                usize::MAX,
                 &INFO,
             )
+            .0
             .buf
         };
         let tail = META.replace("\"n\"", "\"w\"");
@@ -274,34 +303,71 @@ mod tests {
     #[test]
     fn geometry_is_a_node_of_its_own_with_a_full_iri() {
         let tail = META.replace("\"n\"", "\"w\"");
-        let way = way(
+        let line: Geometry<f64> = LineString::from(vec![(0.0, 0.0), (1.0, 1.0)]).into();
+        let (way, text) = way(
             7,
             [("highway", "x")].into_iter(),
             false,
             None,
-            Some("LINESTRING(0 0,1 1)"),
+            Some(&line),
+            usize::MAX,
             &INFO,
         );
+        assert_eq!(text, GeometryText::Written("LINESTRING(0 0,1 1)".len()));
         assert_eq!(
             way.buf,
             format!(
                 "osmt:highway \"x\";\nosmm:isClosed \"false\"^^xsd:boolean;\ngeo:hasGeometry <https://www.openstreetmap.org/geom/way/7>;\n{tail}<https://www.openstreetmap.org/geom/way/7>\ngeo:asWKT \"LINESTRING(0 0,1 1)\"^^geo:wktLiteral.\n"
             )
         );
-        let rel = relation(
+        let empty: Geometry<f64> = geo::MultiPolygon::<f64>::new(vec![]).into();
+        let (rel, _) = relation(
             9,
             std::iter::empty(),
             std::iter::empty(),
             None,
-            Some("POLYGON EMPTY"),
+            Some(&empty),
+            usize::MAX,
             &INFO,
         );
         assert!(rel.buf.starts_with(
             "geo:hasGeometry <https://www.openstreetmap.org/geom/relation/9>;\nosmm:type \"r\""
         ));
         assert!(rel.buf.ends_with(
-            "<https://www.openstreetmap.org/geom/relation/9>\ngeo:asWKT \"POLYGON EMPTY\"^^geo:wktLiteral.\n"
+            "<https://www.openstreetmap.org/geom/relation/9>\ngeo:asWKT \"MULTIPOLYGON EMPTY\"^^geo:wktLiteral.\n"
         ));
+    }
+
+    #[test]
+    fn a_geometry_over_the_maximum_is_left_out_with_its_link() {
+        let line: Geometry<f64> = LineString::from(vec![(0.0, 0.0), (1.0, 1.0)]).into();
+        let wkt_len = "LINESTRING(0 0,1 1)".len();
+        let make = |max| {
+            way(
+                7,
+                [("highway", "x")].into_iter(),
+                false,
+                None,
+                Some(&line),
+                max,
+                &INFO,
+            )
+        };
+        let (kept, text) = make(wkt_len);
+        assert_eq!(text, GeometryText::Written(wkt_len));
+        assert!(kept.buf.contains("geo:hasGeometry"));
+        let (left_out, text) = make(wkt_len - 1);
+        assert_eq!(text, GeometryText::TooLarge(wkt_len));
+        let (without, _) = way(
+            7,
+            [("highway", "x")].into_iter(),
+            false,
+            None,
+            None,
+            0,
+            &INFO,
+        );
+        assert_eq!(left_out.buf, without.buf);
     }
 
     #[test]
@@ -323,12 +389,13 @@ mod tests {
                 role: "a\"b",
             },
         ];
-        let rel = relation(
+        let (rel, _) = relation(
             9,
             [("type", "x")].into_iter(),
             members.into_iter(),
             Some(LatLon { lat: 1.0, lon: 2.0 }),
             None,
+            usize::MAX,
             &INFO,
         );
         assert_eq!(

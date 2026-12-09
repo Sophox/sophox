@@ -28,7 +28,6 @@ use crate::geom::{interior_point, relation_loc};
 use crate::rdf::{self, LatLon, LocError};
 use crate::str_builder::StringBuf;
 use crate::utils::{Element, ElementInfo, Stats};
-use crate::wkt::to_wkt;
 
 /// What a conversion does.
 #[derive(Debug, Clone, Copy)]
@@ -39,7 +38,12 @@ pub struct Options {
     pub add_rel_loc: bool,
     /// Gives ways and relations a full geometry, the WKT of a `geo:hasGeometry` node.
     pub geometry: bool,
+    /// A geometry whose WKT is longer than this many bytes is left out. `usize::MAX` leaves none out.
+    pub max_geometry_bytes: usize,
 }
+
+/// The size of a geometry's WKT that [`Rendered::tally`] warns about: most programs reading it are not made for more.
+pub const HUGE_GEOMETRY_BYTES: usize = 64 << 20;
 
 impl Options {
     /// Whether node locations are looked up at all.
@@ -62,7 +66,7 @@ pub trait Lookup {
     /// them.
     fn way_point(&self, id: i64) -> Option<LatLon> {
         let nodes = self.way_nodes(id)?;
-        interior_point(line_string(self, &nodes).ok()?).ok()
+        interior_point(&line_string(self, &nodes).ok()?).ok()
     }
 }
 
@@ -106,6 +110,8 @@ pub enum GeomError {
     TooFewNodes,
     /// The member ways join into no closed ring that covers an area.
     NoRing,
+    /// The WKT would be this many bytes, which is over the maximum of [`Options::max_geometry_bytes`].
+    TooLarge(usize),
 }
 
 impl GeomError {
@@ -132,6 +138,7 @@ impl From<GeometryError> for GeomError {
 #[derive(Debug)]
 pub struct Rendered {
     pub element: Element,
+    pub id: i64,
     /// The statements, as `osmm:type "n";`, one per line, the last ending with a `.`, and for an object with a geometry,
     /// the geometry node's after them.
     pub text: StringBuf,
@@ -140,6 +147,11 @@ pub struct Rendered {
     /// `None` if no geometry was asked for, or a relation has no members that can have one; `Some(Ok)` if it was
     /// written; `Some(Err)` if it could not be built, and is left out.
     pub geometry: Option<Result<(), GeomError>>,
+    /// The length of the WKT, written or not, or 0 if there is no geometry.
+    pub geometry_bytes: usize,
+    /// A collection that is written without some members, which are not in the data. A multipolygon with a missing
+    /// way has no geometry at all instead, as the area would be wrong.
+    pub geometry_partial: bool,
 }
 
 impl Rendered {
@@ -152,9 +164,28 @@ impl Rendered {
         }
         match self.geometry {
             Some(Ok(())) => stats.geometries += 1,
+            Some(Err(GeomError::TooLarge(_))) => stats.geometry_too_large += 1,
             Some(Err(e)) if e.is_missing_data() => stats.geometry_missing_data += 1,
             Some(Err(_)) => stats.geometry_invalid += 1,
             None => {}
+        }
+        stats.geometry_partial += u64::from(self.geometry_partial);
+        if self.geometry_bytes > HUGE_GEOMETRY_BYTES {
+            log::warn!(
+                "The geometry of {} {} is {} MB of WKT{}",
+                self.element,
+                self.id,
+                self.geometry_bytes >> 20,
+                if opts.max_geometry_bytes < self.geometry_bytes {
+                    ", and is left out"
+                } else {
+                    ""
+                }
+            );
+        }
+        if self.geometry_bytes as u64 > stats.largest_geometry_bytes {
+            stats.largest_geometry_bytes = self.geometry_bytes as u64;
+            stats.largest_geometry = Some((self.element, self.id));
         }
     }
 }
@@ -185,23 +216,43 @@ pub fn way<'t>(
     need_loc: bool,
     info: &ElementInfo,
 ) -> Rendered {
-    let line = line_string(lookup, refs);
-    let loc = (opts.way_geo || need_loc).then(|| match &line {
-        Ok(line) => interior_point(line.clone()),
-        Err(GeomError::MissingNode(_)) => Err(LocError::InvalidLocation),
-        Err(_) => Err(LocError::TooFewPoints),
-    });
-    let geometry = opts
-        .geometry
-        .then(|| line.map(|line| way_geometry(line, tags.clone())));
-    let wkt = geometry.as_ref().and_then(|g| g.as_ref().ok()).map(to_wkt);
+    let want_loc = opts.way_geo || need_loc;
+    // The line is only made if something needs it
+    let line = (want_loc || opts.geometry).then(|| line_string(lookup, refs));
+    let loc = if want_loc {
+        line.as_ref().map(|line| match line {
+            Ok(line) => interior_point(line),
+            Err(GeomError::MissingNode(_)) => Err(LocError::InvalidLocation),
+            Err(_) => Err(LocError::TooFewPoints),
+        })
+    } else {
+        None
+    };
+    let geometry = if opts.geometry {
+        line.map(|line| line.map(|line| way_geometry(line, tags.clone())))
+    } else {
+        None
+    };
     let written = if opts.way_geo { loc } else { None };
     let is_closed = !refs.is_empty() && refs.first() == refs.last();
+    let (text, text_geometry) = rdf::way(
+        id,
+        tags,
+        is_closed,
+        written,
+        geometry.as_ref().and_then(|g| g.as_ref().ok()),
+        opts.max_geometry_bytes,
+        info,
+    );
+    let (geometry, geometry_bytes) = outcome(geometry.map(|g| g.map(|_| false)), text_geometry);
     Rendered {
         element: Element::Way,
-        text: rdf::way(id, tags, is_closed, written, wkt.as_deref(), info),
+        id,
+        text,
         loc,
         geometry: geometry.map(|g| g.map(|_| ())),
+        geometry_bytes,
+        geometry_partial: false,
     }
 }
 
@@ -224,12 +275,45 @@ pub fn relation<'t, 'm>(
         .geometry
         .then(|| relation_geometry(tags.clone(), &members, lookup))
         .flatten();
-    let wkt = geometry.as_ref().and_then(|g| g.as_ref().ok()).map(to_wkt);
+    let (text, text_geometry) = rdf::relation(
+        id,
+        tags,
+        members.iter().copied(),
+        loc,
+        geometry
+            .as_ref()
+            .and_then(|g| g.as_ref().ok())
+            .map(|(g, _)| g),
+        opts.max_geometry_bytes,
+        info,
+    );
+    let partial = matches!(geometry, Some(Ok((_, true))));
+    let (geometry, geometry_bytes) = outcome(
+        geometry.map(|g| g.map(|(_, partial)| partial)),
+        text_geometry,
+    );
     Rendered {
         element: Element::Relation,
-        text: rdf::relation(id, tags, members.iter().copied(), loc, wkt.as_deref(), info),
+        id,
+        text,
         loc: loc.map(Ok),
-        geometry: geometry.map(|g| g.map(|_| ())),
+        geometry,
+        geometry_bytes,
+        // A geometry that is left out is not partial
+        geometry_partial: partial && matches!(geometry, Some(Ok(()))),
+    }
+}
+
+/// What was built, and what was written of it.
+fn outcome(
+    built: Option<Result<bool, GeomError>>,
+    text: rdf::GeometryText,
+) -> (Option<Result<(), GeomError>>, usize) {
+    match (built, text) {
+        (Some(Ok(_)), rdf::GeometryText::Written(n)) => (Some(Ok(())), n),
+        (Some(Ok(_)), rdf::GeometryText::TooLarge(n)) => (Some(Err(GeomError::TooLarge(n))), n),
+        (Some(Err(e)), _) => (Some(Err(e)), 0),
+        (Some(Ok(_)), rdf::GeometryText::Absent) | (None, _) => (None, 0),
     }
 }
 
@@ -290,15 +374,16 @@ fn is_ring_role(role: &str) -> bool {
 }
 
 /// The geometry of a relation, if it can have one: for `multipolygon` and `boundary`, the area made of its ways; for the
-/// others, a collection of the points and lines of the members that are known, without relation members.
+/// others, a collection of the points and lines of the members that are known, without relation members. The flag is
+/// whether the collection lost members that are not known.
 fn relation_geometry<'t>(
     mut tags: impl Iterator<Item = (&'t str, &'t str)>,
     members: &[Member<'_>],
     lookup: &(impl Lookup + ?Sized),
-) -> Option<Result<Geometry<f64>, GeomError>> {
+) -> Option<Result<(Geometry<f64>, bool), GeomError>> {
     let is_area = tags.any(|(k, v)| k == "type" && matches!(v, "multipolygon" | "boundary"));
     if is_area {
-        return Some(multi_polygon(members, lookup));
+        return Some(multi_polygon(members, lookup).map(|g| (g, false)));
     }
 
     let mut parts: Vec<Geometry<f64>> = Vec::new();
@@ -325,8 +410,10 @@ fn relation_geometry<'t>(
     if parts.is_empty() {
         (candidates > 0).then_some(Err(GeomError::NoMembers))
     } else {
-        Some(Ok(Geometry::GeometryCollection(
-            GeometryCollection::new_from(parts),
+        let partial = parts.len() < candidates;
+        Some(Ok((
+            Geometry::GeometryCollection(GeometryCollection::new_from(parts)),
+            partial,
         )))
     }
 }
@@ -358,6 +445,7 @@ mod tests {
         way_geo: true,
         add_rel_loc: true,
         geometry: true,
+        max_geometry_bytes: usize::MAX,
     };
     const INFO: ElementInfo<'static> = ElementInfo {
         is_deleted: false,
@@ -410,6 +498,14 @@ mod tests {
     }
 
     fn relation_result(
+        tags: &[(&str, &str)],
+        members: &[(MemberType, i64, &str)],
+        opts: &Options,
+    ) -> Rendered {
+        relation_result_with(tags, members, opts)
+    }
+
+    fn relation_result_with(
         tags: &[(&str, &str)],
         members: &[(MemberType, i64, &str)],
         opts: &Options,
@@ -727,6 +823,103 @@ mod tests {
         // a relation without a type is one too
         let r = relation_result(&[], &[(MemberType::Node, 9, "")], &OPTS);
         assert_eq!(wkt_of(&r).unwrap(), "GEOMETRYCOLLECTION(POINT(20 20))");
+    }
+
+    #[test]
+    fn collections_that_lost_members_are_partial_but_written() {
+        let whole = relation_result(&[], &[(MemberType::Node, 9, "")], &OPTS);
+        assert!(!whole.geometry_partial);
+        let lost = relation_result(
+            &[],
+            &[(MemberType::Node, 9, ""), (MemberType::Way, 404, "")],
+            &OPTS,
+        );
+        assert!(lost.geometry_partial);
+        assert_eq!(wkt_of(&lost).unwrap(), "GEOMETRYCOLLECTION(POINT(20 20))");
+        let mut stats = Stats::default();
+        whole.tally(&OPTS, &mut stats);
+        lost.tally(&OPTS, &mut stats);
+        assert_eq!((stats.geometries, stats.geometry_partial), (2, 1));
+        // a multipolygon is never partial: a missing way leaves it out
+        let r = relation_result(
+            &[("type", "multipolygon")],
+            &[
+                (MemberType::Way, 100, "outer"),
+                (MemberType::Way, 404, "inner"),
+            ],
+            &OPTS,
+        );
+        assert!(!r.geometry_partial && r.geometry.is_some_and(|g| g.is_err()));
+    }
+
+    #[test]
+    fn huge_geometries_are_kept_unless_there_is_a_maximum() {
+        let members = [
+            (MemberType::Way, 100, "outer"),
+            (MemberType::Way, 101, "inner"),
+        ];
+        let tags = [("type", "multipolygon")];
+        let kept = relation_result(&tags, &members, &OPTS);
+        let size = kept.geometry_bytes;
+        assert_eq!(size, wkt_of(&kept).unwrap().len());
+
+        let limited = Options {
+            max_geometry_bytes: size - 1,
+            ..OPTS
+        };
+        let r = relation_result_with(&tags, &members, &limited);
+        assert_eq!(r.geometry, Some(Err(GeomError::TooLarge(size))));
+        assert!(!r.text.buf.contains("Geometry") && !r.text.buf.contains("asWKT"));
+        // exactly the maximum is still kept
+        let exact = Options {
+            max_geometry_bytes: size,
+            ..OPTS
+        };
+        assert_eq!(
+            relation_result_with(&tags, &members, &exact).geometry,
+            Some(Ok(()))
+        );
+
+        let mut stats = Stats::default();
+        r.tally(&limited, &mut stats);
+        kept.tally(&OPTS, &mut stats);
+        assert_eq!((stats.geometry_too_large, stats.geometries), (1, 1));
+        assert_eq!(stats.largest_geometry_bytes, size as u64);
+        assert_eq!(stats.largest_geometry, Some((Element::Relation, 9)));
+        let mut total = Stats::default();
+        total.combine(&stats);
+        total.combine(&Stats::default());
+        assert_eq!(total, stats);
+    }
+
+    #[test]
+    fn duplicate_members_do_not_break_geometries() {
+        // The same way as the outer and the inner ring, and listed twice: counts once, and is no hole in itself
+        let r = relation_result(
+            &[("type", "multipolygon")],
+            &[
+                (MemberType::Way, 100, "outer"),
+                (MemberType::Way, 100, "inner"),
+                (MemberType::Way, 101, "inner"),
+                (MemberType::Way, 101, "inner"),
+            ],
+            &OPTS,
+        );
+        assert_eq!(
+            wkt_of(&r).unwrap(),
+            "POLYGON((0 10,0 0,10 0,10 10,0 10),(2 2,2 4,4 4,4 2,2 2))"
+        );
+        // collections keep a member listed twice, as the RDF does
+        let r = relation_result(
+            &[],
+            &[(MemberType::Node, 9, "a"), (MemberType::Node, 9, "b")],
+            &OPTS,
+        );
+        assert_eq!(
+            wkt_of(&r).unwrap(),
+            "GEOMETRYCOLLECTION(POINT(20 20),POINT(20 20))"
+        );
+        assert!(!r.geometry_partial);
     }
 
     #[test]

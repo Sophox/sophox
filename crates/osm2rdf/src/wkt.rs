@@ -179,6 +179,34 @@ mod tests {
     }
 
     #[test]
+    fn coordinate_extremes() {
+        assert_eq!(coordinate(90.0), "90");
+        assert_eq!(coordinate(-90.0), "-90");
+        assert_eq!(coordinate(180.0), "180");
+        assert_eq!(coordinate(-180.0), "-180");
+        assert_eq!(coordinate(179.999_999_9), "179.9999999");
+        assert_eq!(coordinate(-90.000_000_1), "-90.0000001");
+        // OSM locations are 1e-7 units, which all come back exactly
+        for units in [
+            1_i32,
+            -1,
+            1_234_567,
+            900_000_000,
+            -1_800_000_000,
+            1_799_999_999,
+        ] {
+            let degrees = f64::from(units) / 1e7;
+            let text = coordinate(degrees);
+            assert_eq!(text.parse::<f64>().unwrap(), degrees, "{units}");
+        }
+        // values far out, or not numbers, do not panic: they saturate, as callers never pass them
+        assert!(coordinate(f64::MAX).starts_with("92233720368"));
+        assert!(coordinate(f64::MIN).starts_with("-92233720368"));
+        assert_eq!(coordinate(f64::NAN), "0");
+        assert!(coordinate(f64::INFINITY).starts_with("92233720368"));
+    }
+
+    #[test]
     fn point_and_line() {
         let p: Geometry<f64> = Point::new(2.2945, 48.8584).into();
         assert_eq!(to_wkt(&p), "POINT(2.2945 48.8584)");

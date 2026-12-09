@@ -16,7 +16,7 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use anyhow::Context as _;
-use log::info;
+use log::{info, warn};
 use osmflow::nodes::{BulkLoad as _, FileStore as _, MemoryStore, NodeStore};
 use osmflow::{
     Block, Location, Locator, PbfError, PbfReader, Select, Tags,
@@ -137,6 +137,9 @@ fn wanted_ways(reader: &PbfReader, all: bool) -> Result<Vec<i64>, PbfError> {
                 );
             }
         }
+        // Many relations share their ways, so most of a block's IDs are the same
+        ids.sort_unstable();
+        ids.dedup();
         ways.lock().unwrap().extend(ids);
         Ok(())
     })?;
@@ -156,6 +159,12 @@ where
 {
     // Relations come after every way they use, in a pass of their own, if they need data of ways
     let two_passes = opts.add_rel_loc || opts.geometry;
+    if two_passes && reader.header().is_history() {
+        warn!(
+            "A history file has several versions of ways: relations get the data of the last one that is read, which \
+             need not be the latest"
+        );
+    }
     let t = Instant::now();
     let mut ways = if two_passes {
         let ids = wanted_ways(reader, opts.geometry).context("scanning relations")?;
@@ -268,21 +277,21 @@ fn convert_block<R: osmflow::nodes::NodeReader>(
         refs.clear();
         refs.extend(way.refs());
         // `--skip-way-geo` leaves the point out of the file, but relations may still use it
-        let wanted = ctx.ways.wants(way.id());
+        let slot = ctx.ways.slot(way.id());
         let r = render::way(
             way.id(),
             way.tags(),
             &refs,
             &lookup,
             &ctx.opts,
-            wanted && ctx.opts.add_rel_loc,
+            slot.is_some() && ctx.opts.add_rel_loc,
             &info,
         );
-        if wanted {
+        if let Some(slot) = slot {
             if let Some(Ok(p)) = r.loc {
-                ctx.ways.set_point(way.id(), p);
+                ctx.ways.set_point(slot, p);
             }
-            ctx.ways.add_nodes(&mut batch, way.id(), &refs);
+            ctx.ways.add_nodes(&mut batch, slot, &refs);
         }
         r.tally(&ctx.opts, &mut stats);
         stats.added_ways += 1;
@@ -351,6 +360,7 @@ pub fn parse(args: Args) -> anyhow::Result<Stats> {
         node_store,
         node_cache,
         skip_geometry,
+        max_geometry_bytes,
         skip_way_geo,
         add_rel_loc,
     } = args.cmd;
@@ -359,6 +369,7 @@ pub fn parse(args: Args) -> anyhow::Result<Stats> {
         way_geo: !skip_way_geo,
         add_rel_loc,
         geometry: !skip_geometry,
+        max_geometry_bytes: max_geometry_bytes.unwrap_or(usize::MAX),
     };
     let mut reader = PbfReader::open(&input_file)
         .with_context(|| format!("opening {}", input_file.display()))?;

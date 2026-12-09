@@ -21,14 +21,17 @@ impl From<Point<f64>> for LatLon {
 /// crate's `InteriorPoint` follows: the vertex nearest to the line's centroid, leaving out the ends, or the first
 /// vertex of a line of two. Consecutive vertices at the same place are one, as libosmium's geometry factory makes them,
 /// and a line left with fewer than two is an error.
-pub fn interior_point(line: LineString<f64>) -> Result<LatLon, LocError> {
-    let mut coords = line.0;
-    coords.dedup();
-    if coords.len() < 2 {
+pub fn interior_point(line: &LineString<f64>) -> Result<LatLon, LocError> {
+    if line.0.windows(2).any(|w| w[0] == w[1]) {
+        // Rare: only then is a copy needed
+        let mut coords = line.0.clone();
+        coords.dedup();
+        return interior_point(&LineString::new(coords));
+    }
+    if line.0.len() < 2 {
         return Err(LocError::TooFewPoints);
     }
-    LineString::new(coords)
-        .interior_point()
+    line.interior_point()
         .map(Into::into)
         .ok_or(LocError::TooFewPoints)
 }
@@ -119,19 +122,22 @@ mod tests {
     fn interior_point_is_on_the_line() {
         // the vertex nearest to the centroid, not the ends
         assert_eq!(
-            interior_point(line(&[(0., 0.), (1., 0.), (3., 0.), (10., 0.)])),
+            interior_point(&line(&[(0., 0.), (1., 0.), (3., 0.), (10., 0.)])),
             Ok(ll(3., 0.))
         );
         // A "V": the centroid (2.5, 1.25) is off the line, the middle vertex is on it
         assert_eq!(
-            interior_point(line(&[(0., 0.), (2., 2.), (5., 0.)])),
+            interior_point(&line(&[(0., 0.), (2., 2.), (5., 0.)])),
             Ok(ll(2., 2.))
         );
         // two vertices: the first, since the middle is not a vertex, while the centroid would be
-        assert_eq!(interior_point(line(&[(1., 1.), (1.1, 1.)])), Ok(ll(1., 1.)));
+        assert_eq!(
+            interior_point(&line(&[(1., 1.), (1.1, 1.)])),
+            Ok(ll(1., 1.))
+        );
         // a closed way is still a line: a vertex other than the shared end
         let ring =
-            interior_point(line(&[(0., 0.), (4., 0.), (4., 4.), (0., 4.), (0., 0.)])).unwrap();
+            interior_point(&line(&[(0., 0.), (4., 0.), (4., 4.), (0., 4.), (0., 0.)])).unwrap();
         assert!([(4., 0.), (4., 4.), (0., 4.)].contains(&(ring.lon, ring.lat)));
     }
 
@@ -139,21 +145,21 @@ mod tests {
     fn interior_point_merges_repeated_vertices_and_needs_two_places() {
         // libosmium drops consecutive repeats: this is a line of two vertices, so the first one
         assert_eq!(
-            interior_point(line(&[(0., 0.), (0., 0.), (2., 0.), (2., 0.)])),
+            interior_point(&line(&[(0., 0.), (0., 0.), (2., 0.), (2., 0.)])),
             Ok(ll(0., 0.))
         );
         assert_eq!(
-            interior_point(line(&[(1., 1.), (1., 1.), (1., 1.)])),
+            interior_point(&line(&[(1., 1.), (1., 1.), (1., 1.)])),
             Err(LocError::TooFewPoints)
         );
         assert_eq!(
-            interior_point(line(&[(1., 1.)])),
+            interior_point(&line(&[(1., 1.)])),
             Err(LocError::TooFewPoints)
         );
-        assert_eq!(interior_point(line(&[])), Err(LocError::TooFewPoints));
+        assert_eq!(interior_point(&line(&[])), Err(LocError::TooFewPoints));
         // not consecutive: kept
         assert_eq!(
-            interior_point(line(&[(0., 0.), (1., 1.), (0., 0.)])),
+            interior_point(&line(&[(0., 0.), (1., 1.), (0., 0.)])),
             Ok(ll(1., 1.))
         );
     }

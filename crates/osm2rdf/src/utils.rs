@@ -27,6 +27,13 @@ pub struct Stats {
     /// Ways and relations whose geometry was left out because it is not valid: a line of one place, or member ways
     /// that join into no ring.
     pub geometry_invalid: u64,
+    /// Ways and relations whose geometry was left out because its WKT is over `--max-geometry-bytes`.
+    pub geometry_too_large: u64,
+    /// Collections written without some member nodes and ways that are not in the data.
+    pub geometry_partial: u64,
+    /// The length of the longest WKT literal, written or not, and the object it is of.
+    pub largest_geometry_bytes: u64,
+    pub largest_geometry: Option<(Element, i64)>,
     pub blocks: u64,
 }
 
@@ -44,6 +51,12 @@ impl Stats {
         self.geometries += other.geometries;
         self.geometry_missing_data += other.geometry_missing_data;
         self.geometry_invalid += other.geometry_invalid;
+        self.geometry_too_large += other.geometry_too_large;
+        self.geometry_partial += other.geometry_partial;
+        if other.largest_geometry_bytes > self.largest_geometry_bytes {
+            self.largest_geometry_bytes = other.largest_geometry_bytes;
+            self.largest_geometry = other.largest_geometry;
+        }
         self.blocks += other.blocks;
     }
 }
@@ -102,5 +115,45 @@ impl<'a> From<&'a Meta> for ElementInfo<'a> {
             milli_timestamp: meta.timestamp.map_or(0, |t| t.as_millis()),
             changeset: meta.changeset.unwrap_or(0),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use osmflow::Timestamp;
+
+    use super::*;
+
+    #[test]
+    fn info_from_osmchange_metadata() {
+        let meta = Meta {
+            version: Some(4),
+            timestamp: Some(Timestamp::from_secs(1_388_534_400)),
+            changeset: Some(77),
+            uid: Some(5),
+            user: Some(Arc::from("alice")),
+        };
+        assert_eq!(
+            ElementInfo::from(&meta),
+            ElementInfo {
+                is_deleted: false,
+                version: 4,
+                user: "alice",
+                milli_timestamp: 1_388_534_400_000,
+                changeset: 77,
+            }
+        );
+        // Geofabrik's diffs leave out the changeset and the user; a PBF file without metadata reads the same
+        assert_eq!(
+            ElementInfo::from(&Meta::default()),
+            ElementInfo::from(None::<Info>)
+        );
+        let negative = Meta {
+            version: Some(-1),
+            ..Meta::default()
+        };
+        assert_eq!(ElementInfo::from(&negative).version, 0);
     }
 }

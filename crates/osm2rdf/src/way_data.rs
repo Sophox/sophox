@@ -81,6 +81,10 @@ pub struct NodeBatch {
     bytes: Vec<u8>,
 }
 
+/// Where the data of a wanted way is, from [`WayData::slot`].
+#[derive(Debug, Clone, Copy)]
+pub struct Slot(usize);
+
 /// The points and node lists of the ways that relations use. See the [module](self) docs.
 pub struct WayData {
     ids: Vec<i64>,
@@ -146,13 +150,16 @@ impl WayData {
         self.position(id).is_some()
     }
 
-    /// Keeps the point of way `id`, if it is wanted and points are kept.
-    pub fn set_point(&self, id: i64, point: LatLon) {
-        if let Some(i) = self.position(id)
-            && !self.lon.is_empty()
-        {
-            self.lon[i].store(point.lon.to_bits(), Ordering::Relaxed);
-            self.lat[i].store(point.lat.to_bits(), Ordering::Relaxed);
+    /// The place of way `id`'s data, if it is wanted: one search for the ways that need several calls.
+    pub fn slot(&self, id: i64) -> Option<Slot> {
+        self.position(id).map(Slot)
+    }
+
+    /// Keeps the point of a wanted way, if points are kept.
+    pub fn set_point(&self, slot: Slot, point: LatLon) {
+        if !self.lon.is_empty() {
+            self.lon[slot.0].store(point.lon.to_bits(), Ordering::Relaxed);
+            self.lat[slot.0].store(point.lat.to_bits(), Ordering::Relaxed);
         }
     }
 
@@ -164,13 +171,10 @@ impl WayData {
         (!lon.is_nan() && !lat.is_nan()).then_some(LatLon { lat, lon })
     }
 
-    /// Queues the node list of way `id` in `batch`, if it is wanted and node lists are kept.
-    pub fn add_nodes(&self, batch: &mut NodeBatch, id: i64, nodes: &[i64]) {
-        if self.index.is_empty() {
-            return;
-        }
-        if let Some(i) = self.position(id) {
-            batch.slots.push((i, batch.bytes.len()));
+    /// Queues the node list of a wanted way in `batch`, if node lists are kept.
+    pub fn add_nodes(&self, batch: &mut NodeBatch, slot: Slot, nodes: &[i64]) {
+        if !self.index.is_empty() {
+            batch.slots.push((slot.0, batch.bytes.len()));
             encode_nodes(&mut batch.bytes, nodes);
         }
     }
@@ -269,15 +273,15 @@ mod tests {
         assert!(data.wants(10) && data.wants(20) && data.wants(30));
         assert!(!data.wants(5) && !data.wants(15) && !data.wants(31));
         assert_eq!(data.point(20), None);
-        data.set_point(20, ll(1.5, -2.5));
-        data.set_point(99, ll(9., 9.));
+        data.set_point(data.slot(20).unwrap(), ll(1.5, -2.5));
+        assert!(data.slot(99).is_none());
         assert_eq!(data.point(20), Some(ll(1.5, -2.5)));
         assert_eq!(data.point(10), None);
         assert_eq!(data.point(99), None);
         assert!(!WayData::new(Vec::new(), true, true).wants(0));
         // not kept
         let data = WayData::new(vec![1], false, false);
-        data.set_point(1, ll(1., 1.));
+        data.set_point(data.slot(1).unwrap(), ll(1., 1.));
         assert_eq!(data.point(1), None);
     }
 
@@ -289,12 +293,11 @@ mod tests {
         // Several batches, in no order, one way not wanted, one wanted but never read
         let mut batch = NodeBatch::default();
         for id in (0..50).rev().chain(60..99) {
-            data.add_nodes(&mut batch, id, &nodes(id));
+            data.add_nodes(&mut batch, data.slot(id).unwrap(), &nodes(id));
             if id % 10 == 0 {
                 data.commit(&mut batch);
             }
         }
-        data.add_nodes(&mut batch, 500, &[1, 2]);
         data.commit(&mut batch);
         data.freeze();
         for id in (0..50).chain(60..99) {
@@ -308,13 +311,44 @@ mod tests {
     }
 
     #[test]
+    fn many_threads_fill_it_at_once() {
+        use osmflow::rayon::prelude::*;
+
+        // Every third way is wanted; blocks of 100 ways are committed from the pool's threads
+        let wanted: Vec<i64> = (0..30_000).filter(|id| id % 3 == 0).collect();
+        let mut data = WayData::new(wanted, true, true);
+        let nodes = |id: i64| -> Vec<i64> { (0..(id % 17 + 2)).map(|n| id * 7 + n * n).collect() };
+        (0..300_i64).into_par_iter().for_each(|block| {
+            let mut batch = NodeBatch::default();
+            for id in block * 100..(block + 1) * 100 {
+                if let Some(slot) = data.slot(id) {
+                    data.set_point(slot, ll(id as f64, -(id as f64)));
+                    data.add_nodes(&mut batch, slot, &nodes(id));
+                }
+            }
+            data.commit(&mut batch);
+        });
+        data.freeze();
+        assert!(data.frozen.len() > 1, "several buffers were filled");
+        for id in 0..30_000_i64 {
+            if id % 3 == 0 {
+                assert_eq!(data.nodes(id), Some(nodes(id)), "way {id}");
+                assert_eq!(data.point(id), Some(ll(id as f64, -(id as f64))));
+            } else {
+                assert_eq!(data.nodes(id), None);
+                assert_eq!(data.point(id), None);
+            }
+        }
+    }
+
+    #[test]
     fn a_full_buffer_starts_another() {
         let mut data = WayData::new(vec![1, 2], false, true);
         let big: Vec<i64> = (0..(CHUNK_SIZE * 3 / 4) as i64).collect();
         let mut batch = NodeBatch::default();
-        data.add_nodes(&mut batch, 1, &big);
+        data.add_nodes(&mut batch, data.slot(1).unwrap(), &big);
         data.commit(&mut batch);
-        data.add_nodes(&mut batch, 2, &big);
+        data.add_nodes(&mut batch, data.slot(2).unwrap(), &big);
         data.commit(&mut batch);
         data.freeze();
         assert_eq!(data.frozen.len(), 2);

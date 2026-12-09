@@ -32,6 +32,7 @@ fn decode_osm_pbf_files() {
                 way_geo: true,
                 add_rel_loc: true,
                 geometry: true,
+                max_geometry_bytes: usize::MAX,
             };
             let (result, _stats) = parser::convert_to_vec(&reader, opts).unwrap();
             insta::assert_debug_snapshot!(sorted(result));
@@ -53,6 +54,7 @@ fn rel_loc_is_the_only_difference() {
             way_geo: true,
             add_rel_loc,
             geometry: true,
+            max_geometry_bytes: usize::MAX,
         };
         sorted(parser::convert_to_vec(&reader, opts).unwrap().0)
     };
@@ -82,6 +84,7 @@ fn geometry_is_the_only_difference() {
             way_geo: true,
             add_rel_loc: true,
             geometry,
+            max_geometry_bytes: usize::MAX,
         };
         sorted(parser::convert_to_vec(&reader, opts).unwrap().0)
     };
@@ -115,6 +118,7 @@ fn geometry_statistics() {
         way_geo: true,
         add_rel_loc: true,
         geometry: true,
+        max_geometry_bytes: usize::MAX,
     };
     let (_, stats) = parser::convert_to_vec(&reader, opts).unwrap();
     // way 120 has a node that is not in the file, and multipolygon 204 a way that is not

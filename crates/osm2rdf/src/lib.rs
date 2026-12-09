@@ -66,9 +66,14 @@ pub enum Command {
         #[arg(short = 'c', long, value_name = "file")]
         node_cache: Option<PathBuf>,
         /// Do not give ways and relations a full geometry (a `geo:hasGeometry` node with a WKT polygon, line or
-        /// collection). Without it, relations' member ways are not kept in memory.
+        /// collection). The node lists of relations' member ways are then not kept in memory, but with `--add-rel-loc`
+        /// their points still are.
         #[arg(long)]
         skip_geometry: bool,
+        /// Leave out a geometry whose WKT is longer than this many bytes, and count it as `geometry_too_large`.
+        /// By default none is left out, however large: country boundaries are among the largest and most useful.
+        #[arg(long, value_name = "bytes")]
+        max_geometry_bytes: Option<usize>,
         /// Do not give ways an `osmm:loc`, a point on the way. This leaves out loading node locations, unless
         /// `--add-rel-loc` needs them.
         #[arg(long)]

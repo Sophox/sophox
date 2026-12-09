@@ -156,14 +156,19 @@ impl StringBuf {
     }
 
     /// Adds the statement of the geometry node after the object's finished statements: a subject on its own line, and
-    /// the WKT, which has no newline or quote.
-    pub fn add_geometry_node(&mut self, element: Element, id: i64, wkt: &str) {
-        writeln!(
-            self,
-            "{}\ngeo:asWKT \"{wkt}\"^^geo:wktLiteral.",
-            XsdGeometryIri(element, id)
-        )
-        .unwrap();
+    /// the WKT, which is written straight into the buffer. It has no newline or quote. Returns the length of the WKT.
+    pub fn add_geometry_node(
+        &mut self,
+        element: Element,
+        id: i64,
+        geometry: &geo::Geometry<f64>,
+    ) -> usize {
+        write!(self, "{}\ngeo:asWKT \"", XsdGeometryIri(element, id)).unwrap();
+        let start = self.buf.len();
+        crate::wkt::write_geometry(&mut self.buf, geometry);
+        let len = self.buf.len() - start;
+        self.buf.push_str("\"^^geo:wktLiteral.\n");
+        len
     }
 
     /// Adds `osmm:type` and the metadata, as the Python importer's `finalize_object` does, and ends the statement.
