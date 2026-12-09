@@ -1,32 +1,33 @@
-# debug = true
-# logLevel = "INFO"
-defaultEntryPoints = ["https","http"]
+# Traefik v3 static configuration (production)
 
 [entryPoints]
-    [entryPoints.http]
-        address = ":80"
-        [entryPoints.http.redirect]
-            entryPoint = "https"
-    [entryPoints.https]
-        address = ":443"
-        [entryPoints.https.tls]
+  [entryPoints.http]
+    address = ":80"
+    [entryPoints.http.http.redirections.entryPoint]
+      to = "https"
+      scheme = "https"
+  [entryPoints.https]
+    address = ":443"
+    [entryPoints.https.http.tls]
+      certResolver = "le"
 
 # Enable ACME (Let's Encrypt): automatic SSL.
-[acme]
-    email = "YuriAstrakhan@gmail.com"
-    storage = "acme.json"
-    entryPoint = "https"
-    onHostRule = true
-    acmeLogging = true
-    [acme.tlsChallenge]
+# Traefik v1 acme.json format is not compatible, so v3 uses its own storage file
+[certificatesResolvers.le.acme]
+  email = "YuriAstrakhan@gmail.com"
+  storage = "/acme.json"
+  [certificatesResolvers.le.acme.tlsChallenge]
 
-[docker]
-    endpoint = "unix:///var/run/docker.sock"
-    watch = true
-    exposedByDefault = false
+[providers.docker]
+  endpoint = "unix:///var/run/docker.sock"
+  exposedByDefault = false
+  network = "proxy_net"
 
+# Dashboard/API on :8080, which is only published on 127.0.0.1
 [api]
-#    debug = true
+  insecure = true
 
-[traefikLog]
+[log]
+  level = "INFO"
+
 [accessLog]

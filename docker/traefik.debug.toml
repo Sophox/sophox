@@ -1,22 +1,21 @@
-debug = true
-#logLevel = "DEBUG"
-logLevel = "INFO"
-defaultEntryPoints = ["https","http"]
+# Traefik v3 static configuration (debug: no https redirect, no Let's Encrypt)
 
 [entryPoints]
-    [entryPoints.http]
-        address = ":80"
-    [entryPoints.https]
-        address = ":443"
-        [entryPoints.https.tls]
+  [entryPoints.http]
+    address = ":80"
+  [entryPoints.https]
+    address = ":443"
+    [entryPoints.https.http.tls]
 
-[docker]
-    endpoint = "unix:///var/run/docker.sock"
-    watch = true
-    exposedByDefault = false
+[providers.docker]
+  endpoint = "unix:///var/run/docker.sock"
+  exposedByDefault = false
+  network = "proxy_net"
 
 [api]
-#    debug = true
+  insecure = true
 
-[traefikLog]
+[log]
+  level = "INFO"
+
 [accessLog]

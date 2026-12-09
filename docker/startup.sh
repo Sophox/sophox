@@ -116,7 +116,8 @@ RUN_PROD_MODE=
 STATUS_DIR=${DATA_DIR}/status
 mkdir -p "${STATUS_DIR}"
 
-ACME_FILE=${DATA_DIR}/acme.json
+# Traefik v3 cannot read the v1 acme.json format, so it uses its own file
+ACME_FILE=${DATA_DIR}/traefik-acme.json
 POSTGRES_PASSWORD_FILE=${DATA_DIR}/postgres_password
 POSTGRES_DATA_DIR=${DATA_DIR}/postgres
 # Ideally download should go to the temp, but it might not fit together with Blazegraph in 375GB
@@ -332,28 +333,23 @@ function stop_service {
 
 function start_dbs {
     set -x
-    docker run --rm                                                      \
-        -e "BLAZEGRAPH_DATA_DIR=${BLAZEGRAPH_TEMP_DIR}"                  \
-        -e "BLAZEGRAPH_IMAGE=${BLAZEGRAPH_IMAGE}"                        \
-        -e "MEM_BLAZE_HEAP_MB=${MEM_BLAZEGRAPH_MB}"                      \
-        -e "MEM_BLAZE_LIMIT_MB=$(( MAX_MEMORY_MB * 70 / 100 ))"          \
-        -e "MEM_PG_MAINTENANCE_MB=$(( MAX_MEMORY_MB * 20 / 100 ))"       \
-        -e "MEM_PG_SHARED_BUFFERS_MB=$(( MAX_MEMORY_MB * 15 / 100 ))"    \
-        -e "MEM_PG_WORK_MB=$(( MAX_MEMORY_MB * 5 / 100 ))"               \
-        -e "OSM_TTLS_DIR=${OSM_TTLS_DIR}"                                \
-        -e "POSTGRES_DATA_DIR=${POSTGRES_DATA_DIR}"                      \
-        -e "SOPHOX_HOST=${SOPHOX_HOST}"                                  \
-        -e "WB_CONCEPT_URI=${WB_CONCEPT_URI}"                            \
-        -e POSTGRES_PASSWORD                                             \
-                                                                         \
-        -v "${REPO_DIR}:/git_repo"                                       \
-        -v /var/run/docker.sock:/var/run/docker.sock                     \
-                                                                         \
-        docker/compose:1.23.1                                            \
-        --file /git_repo/docker/dc-db-blazegraph.yml                     \
-        ${RUN_PROD_MODE:+ --file /git_repo/docker/dc-db-blazegraph-prod.yml} \
-        --file /git_repo/docker/dc-db-postgres.yml                       \
-        ${RUN_PROD_MODE:+ --file /git_repo/docker/dc-db-postgres-prod.yml} \
+    env \
+        BLAZEGRAPH_DATA_DIR="${BLAZEGRAPH_TEMP_DIR}" \
+        BLAZEGRAPH_IMAGE="${BLAZEGRAPH_IMAGE}" \
+        MEM_BLAZE_HEAP_MB="${MEM_BLAZEGRAPH_MB}" \
+        MEM_BLAZE_LIMIT_MB="$(( MAX_MEMORY_MB * 70 / 100 ))" \
+        MEM_PG_MAINTENANCE_MB="$(( MAX_MEMORY_MB * 20 / 100 ))" \
+        MEM_PG_SHARED_BUFFERS_MB="$(( MAX_MEMORY_MB * 15 / 100 ))" \
+        MEM_PG_WORK_MB="$(( MAX_MEMORY_MB * 5 / 100 ))" \
+        OSM_TTLS_DIR="${OSM_TTLS_DIR}" \
+        POSTGRES_DATA_DIR="${POSTGRES_DATA_DIR}" \
+        SOPHOX_HOST="${SOPHOX_HOST}" \
+        WB_CONCEPT_URI="${WB_CONCEPT_URI}" \
+        docker compose \
+        --file ${REPO_DIR}/docker/dc-db-blazegraph.yml                     \
+        ${RUN_PROD_MODE:+ --file ${REPO_DIR}/docker/dc-db-blazegraph-prod.yml} \
+        --file ${REPO_DIR}/docker/dc-db-postgres.yml                       \
+        ${RUN_PROD_MODE:+ --file ${REPO_DIR}/docker/dc-db-postgres-prod.yml} \
         --project-name sophox                                            \
         up --detach
     { set +x; } 2>/dev/null
@@ -364,7 +360,7 @@ function start_dbs {
 }
 
 #
-# #####################  Run docker-compose from a docker container
+# #####################  Run docker compose
 #
 
 echo "########### Starting Services"
@@ -380,33 +376,28 @@ echo "########### Starting Importers"
 
 if [[ -n "${ENABLE_IMPORT_OSM2PGSQL}" || -n "${ENABLE_IMPORT_OSM2RDF}" || -n "${ENABLE_IMPORT_PAGEVIEWS}" ]]; then
     set -x
-    docker run --rm                                                     \
-        -e "BLAZEGRAPH_URL=${BLAZEGRAPH_URL}"                           \
-        -e "BUILD_DIR=/git_repo"                                        \
-        -e "DOWNLOAD_DIR=${DOWNLOAD_DIR}"                               \
-        -e "IS_FULL_PLANET=${IS_FULL_PLANET}"                           \
-        -e "MEM_OSM_PGSQL_IMPORT_MB=$(( MAX_MEMORY_MB * 20 / 100 ))"    \
-        -e "MEM_OSM_RDF_LIMIT_MB=$(( MAX_MEMORY_MB * 70 / 100 ))"       \
-        -e "OSM_FILE=${OSM_FILE}"                                       \
-        -e "OSM_PGSQL_DATA_DIR=${OSM_PGSQL_DATA_DIR}"                   \
-        -e "OSM_PGSQL_TEMP_DIR=${OSM_PGSQL_TEMP_DIR}"                   \
-        -e "OSM_RDF_DATA_DIR=${OSM_RDF_DATA_DIR}"                       \
-        -e "OSM_RDF_MAX_STMTS=${OSM_RDF_MAX_STMTS}"                     \
-        -e "OSM_RDF_TEMP_DIR=${OSM_RDF_TEMP_DIR}"                       \
-        -e "OSM_RDF_WORKERS=${OSM_RDF_WORKERS}"                         \
-        -e "OSM_TTLS_DIR=${OSM_TTLS_DIR}"                               \
-        -e "PAGEVIEW_HR_FILES=${PAGEVIEW_HR_FILES}"                     \
-        -e "REPO_DIR=${REPO_DIR}"                                       \
-        -e "STATUS_DIR=${STATUS_DIR}"                                   \
-        -e POSTGRES_PASSWORD                                            \
-                                                                        \
-        -v "${REPO_DIR}:/git_repo"                                      \
-        -v /var/run/docker.sock:/var/run/docker.sock                    \
-                                                                        \
-        docker/compose:1.23.1                                           \
-        ${ENABLE_IMPORT_OSM2PGSQL:+ --file /git_repo/docker/dc-importers-osm2pgsql.yml}  \
-        ${ENABLE_IMPORT_OSM2RDF:+ --file /git_repo/docker/dc-importers-osm2rdf.yml}      \
-        ${ENABLE_IMPORT_PAGEVIEWS:+ --file /git_repo/docker/dc-importers-pageviews.yml}  \
+    env \
+        BLAZEGRAPH_URL="${BLAZEGRAPH_URL}" \
+        BUILD_DIR="${REPO_DIR}" \
+        DOWNLOAD_DIR="${DOWNLOAD_DIR}" \
+        IS_FULL_PLANET="${IS_FULL_PLANET}" \
+        MEM_OSM_PGSQL_IMPORT_MB="$(( MAX_MEMORY_MB * 20 / 100 ))" \
+        MEM_OSM_RDF_LIMIT_MB="$(( MAX_MEMORY_MB * 70 / 100 ))" \
+        OSM_FILE="${OSM_FILE}" \
+        OSM_PGSQL_DATA_DIR="${OSM_PGSQL_DATA_DIR}" \
+        OSM_PGSQL_TEMP_DIR="${OSM_PGSQL_TEMP_DIR}" \
+        OSM_RDF_DATA_DIR="${OSM_RDF_DATA_DIR}" \
+        OSM_RDF_MAX_STMTS="${OSM_RDF_MAX_STMTS}" \
+        OSM_RDF_TEMP_DIR="${OSM_RDF_TEMP_DIR}" \
+        OSM_RDF_WORKERS="${OSM_RDF_WORKERS}" \
+        OSM_TTLS_DIR="${OSM_TTLS_DIR}" \
+        PAGEVIEW_HR_FILES="${PAGEVIEW_HR_FILES}" \
+        REPO_DIR="${REPO_DIR}" \
+        STATUS_DIR="${STATUS_DIR}" \
+        docker compose \
+        ${ENABLE_IMPORT_OSM2PGSQL:+ --file ${REPO_DIR}/docker/dc-importers-osm2pgsql.yml}  \
+        ${ENABLE_IMPORT_OSM2RDF:+ --file ${REPO_DIR}/docker/dc-importers-osm2rdf.yml}      \
+        ${ENABLE_IMPORT_PAGEVIEWS:+ --file ${REPO_DIR}/docker/dc-importers-pageviews.yml}  \
         --project-name sophox                                           \
         up
     { set +x; } 2>/dev/null
@@ -454,37 +445,32 @@ if [[ -n "${ENABLE_SVC_PROXY}" || -n "${ENABLE_SVC_GUI}" || -n "${ENABLE_SVC_MIS
       -n "${ENABLE_UPDATE_USAGESTATS}" || -n "${ENABLE_UPDATE_MAINTAIN}" || -n "${ENABLE_UPDATE_RELLOC}" ]]; then
 
     set -x
-    docker run --rm                                                    \
-        -e "ACME_FILE=${ACME_FILE}"                                    \
-        -e "BLAZEGRAPH_IMAGE=${BLAZEGRAPH_IMAGE}"                      \
-        -e "BLAZEGRAPH_URL=${BLAZEGRAPH_URL}"                          \
-        -e "BUILD_DIR=/git_repo"                                       \
-        -e "IS_FULL_PLANET=${IS_FULL_PLANET}"                          \
-        -e "MEM_OSM_PGSQL_UPDATE_MB=$(( MAX_MEMORY_MB * 5 / 100 ))"    \
-        -e "OSM_PGSQL_DATA_DIR=${OSM_PGSQL_DATA_DIR}"                  \
-        -e "OSM_RDF_DATA_DIR=${OSM_RDF_DATA_DIR}"                      \
-        -e "REPO_DIR=${REPO_DIR}"                                      \
-        -e "SOPHOX_HOST=${SOPHOX_HOST}"                                \
-        -e "STATUS_DIR=${STATUS_DIR}"                                  \
-        -e "TRAEFIK_FILE=${TRAEFIK_FILE}"                              \
-        -e "TRAEFIK_HOST=${TRAEFIK_HOST}"                              \
-        -e "WB_CONCEPT_URI=${WB_CONCEPT_URI}"                          \
-        -e POSTGRES_PASSWORD                                           \
-                                                                       \
-        -v "${REPO_DIR}:/git_repo"                                     \
-        -v /var/run/docker.sock:/var/run/docker.sock                   \
-                                                                       \
-        docker/compose:1.23.1                                          \
-        ${ENABLE_SVC_PROXY:+ --file /git_repo/docker/dc-service-proxy.yml}               \
-        ${ENABLE_SVC_GUI:+ --file /git_repo/docker/dc-service-gui.yml}                   \
-        ${ENABLE_SVC_MISC:+ --file /git_repo/docker/dc-services.yml}                     \
-        ${ENABLE_UPDATE_METADATA:+ --file /git_repo/docker/dc-updaters-metadata.yml}     \
-        ${ENABLE_UPDATE_OSM2PGSQL:+ --file /git_repo/docker/dc-updaters-osm2pgsql.yml}   \
-        ${ENABLE_UPDATE_OSM2RDF:+ --file /git_repo/docker/dc-updaters-osm2rdf.yml}       \
-        ${ENABLE_UPDATE_PAGEVIEWS:+ --file /git_repo/docker/dc-updaters-pageviews.yml}   \
-        ${ENABLE_UPDATE_USAGESTATS:+ --file /git_repo/docker/dc-updaters-usagestats.yml} \
-        ${ENABLE_UPDATE_MAINTAIN:+ --file /git_repo/docker/dc-updaters-maintain.yml}     \
-        ${ENABLE_UPDATE_RELLOC:+ --file /git_repo/docker/dc-updaters-relloc.yml}         \
+    env \
+        ACME_FILE="${ACME_FILE}" \
+        BLAZEGRAPH_IMAGE="${BLAZEGRAPH_IMAGE}" \
+        BLAZEGRAPH_URL="${BLAZEGRAPH_URL}" \
+        BUILD_DIR="${REPO_DIR}" \
+        IS_FULL_PLANET="${IS_FULL_PLANET}" \
+        MEM_OSM_PGSQL_UPDATE_MB="$(( MAX_MEMORY_MB * 5 / 100 ))" \
+        OSM_PGSQL_DATA_DIR="${OSM_PGSQL_DATA_DIR}" \
+        OSM_RDF_DATA_DIR="${OSM_RDF_DATA_DIR}" \
+        REPO_DIR="${REPO_DIR}" \
+        SOPHOX_HOST="${SOPHOX_HOST}" \
+        STATUS_DIR="${STATUS_DIR}" \
+        TRAEFIK_FILE="${TRAEFIK_FILE}" \
+        TRAEFIK_HOST="${TRAEFIK_HOST}" \
+        WB_CONCEPT_URI="${WB_CONCEPT_URI}" \
+        docker compose \
+        ${ENABLE_SVC_PROXY:+ --file ${REPO_DIR}/docker/dc-service-proxy.yml}               \
+        ${ENABLE_SVC_GUI:+ --file ${REPO_DIR}/docker/dc-service-gui.yml}                   \
+        ${ENABLE_SVC_MISC:+ --file ${REPO_DIR}/docker/dc-services.yml}                     \
+        ${ENABLE_UPDATE_METADATA:+ --file ${REPO_DIR}/docker/dc-updaters-metadata.yml}     \
+        ${ENABLE_UPDATE_OSM2PGSQL:+ --file ${REPO_DIR}/docker/dc-updaters-osm2pgsql.yml}   \
+        ${ENABLE_UPDATE_OSM2RDF:+ --file ${REPO_DIR}/docker/dc-updaters-osm2rdf.yml}       \
+        ${ENABLE_UPDATE_PAGEVIEWS:+ --file ${REPO_DIR}/docker/dc-updaters-pageviews.yml}   \
+        ${ENABLE_UPDATE_USAGESTATS:+ --file ${REPO_DIR}/docker/dc-updaters-usagestats.yml} \
+        ${ENABLE_UPDATE_MAINTAIN:+ --file ${REPO_DIR}/docker/dc-updaters-maintain.yml}     \
+        ${ENABLE_UPDATE_RELLOC:+ --file ${REPO_DIR}/docker/dc-updaters-relloc.yml}         \
         --project-name sophox                                          \
         up                                                             \
         ${DETACH_DOCKER_COMPOSE:+ --detach}

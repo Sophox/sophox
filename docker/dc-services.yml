@@ -24,8 +24,12 @@ services:
     labels:
       - "traefik.enable=true"
       - "traefik.docker.network=proxy_net"
-      - "traefik.frontend.rule=Host:${SOPHOX_HOST};PathPrefixStrip:/mapshaper/;Method:GET"
-      - "traefik.frontend.headers.customResponseHeaders=Access-Control-Allow-Origin:*||access-control-allow-methods:GET,OPTIONS"
+      - "traefik.http.routers.mapshaper.rule=Host(`${SOPHOX_HOST}`) && PathPrefix(`/mapshaper/`) && Method(`GET`)"
+      - "traefik.http.routers.mapshaper.middlewares=mapshaper-strip,mapshaper-cors"
+      - "traefik.http.middlewares.mapshaper-strip.stripprefix.prefixes=/mapshaper"
+      - "traefik.http.middlewares.mapshaper-cors.headers.customresponseheaders.Access-Control-Allow-Origin=*"
+      - "traefik.http.middlewares.mapshaper-cors.headers.customresponseheaders.access-control-allow-methods=GET,OPTIONS"
+      - "traefik.http.services.mapshaper.loadbalancer.server.port=5555"
     logging:
       driver: json-file
       options: {max-file: "3", max-size: "10m"}
@@ -44,7 +48,10 @@ services:
     labels:
       - "traefik.enable=true"
       - "traefik.docker.network=proxy_net"
-      - "traefik.frontend.rule=Host:${SOPHOX_HOST};PathPrefixStrip:/store/;Method:PUT,DELETE,OPTIONS"
+      - "traefik.http.routers.vote-server.rule=Host(`${SOPHOX_HOST}`) && PathPrefix(`/store/`) && (Method(`PUT`) || Method(`DELETE`) || Method(`OPTIONS`))"
+      - "traefik.http.routers.vote-server.middlewares=vote-server-strip"
+      - "traefik.http.middlewares.vote-server-strip.stripprefix.prefixes=/store"
+      - "traefik.http.services.vote-server.loadbalancer.server.port=9979"
     logging:
       driver: json-file
       options: {max-file: "3", max-size: "10m"}
@@ -70,8 +77,12 @@ services:
     labels:
       - "traefik.enable=true"
       - "traefik.docker.network=proxy_net"
-      - "traefik.frontend.rule=Host:${SOPHOX_HOST};PathPrefixStrip:/regions/;Method:GET"
-      - "traefik.frontend.headers.customResponseHeaders=Access-Control-Allow-Origin:*||access-control-allow-methods:GET,OPTIONS"
+      - "traefik.http.routers.osm-regions.rule=Host(`${SOPHOX_HOST}`) && PathPrefix(`/regions/`) && Method(`GET`)"
+      - "traefik.http.routers.osm-regions.middlewares=osm-regions-strip,osm-regions-cors"
+      - "traefik.http.middlewares.osm-regions-strip.stripprefix.prefixes=/regions"
+      - "traefik.http.middlewares.osm-regions-cors.headers.customresponseheaders.Access-Control-Allow-Origin=*"
+      - "traefik.http.middlewares.osm-regions-cors.headers.customresponseheaders.access-control-allow-methods=GET,OPTIONS"
+      - "traefik.http.services.osm-regions.loadbalancer.server.port=9978"
     logging:
       driver: json-file
       options: {max-file: "3", max-size: "10m"}

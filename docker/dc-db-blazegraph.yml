@@ -34,10 +34,14 @@ services:
     labels:
       - "traefik.enable=true"
       - "traefik.docker.network=proxy_net"
-      - "traefik.port=9999"
-      - "traefik.frontend.rule=Host:${SOPHOX_HOST};Method:GET,POST;PathPrefix:/sparql;ReplacePathRegex:^/sparql(.*) /bigdata/namespace/wdq/sparql$$1"
-      - "traefik.frontend.headers.customResponseHeaders=Access-Control-Allow-Origin:*||access-control-allow-methods:OPTIONS,GET,POST"
-      - "traefik.frontend.headers.customRequestHeaders=X-BIGDATA-READ-ONLY:yes"
+      - "traefik.http.routers.blazegraph.rule=Host(`${SOPHOX_HOST}`) && PathPrefix(`/sparql`) && (Method(`GET`) || Method(`POST`))"
+      - "traefik.http.routers.blazegraph.middlewares=blazegraph-path,blazegraph-headers"
+      - "traefik.http.middlewares.blazegraph-path.replacepathregex.regex=^/sparql(.*)"
+      - "traefik.http.middlewares.blazegraph-path.replacepathregex.replacement=/bigdata/namespace/wdq/sparql$$1"
+      - "traefik.http.middlewares.blazegraph-headers.headers.customresponseheaders.Access-Control-Allow-Origin=*"
+      - "traefik.http.middlewares.blazegraph-headers.headers.customresponseheaders.access-control-allow-methods=OPTIONS,GET,POST"
+      - "traefik.http.middlewares.blazegraph-headers.headers.customrequestheaders.X-BIGDATA-READ-ONLY=yes"
+      - "traefik.http.services.blazegraph.loadbalancer.server.port=9999"
 
 networks:
   proxy_net:
