@@ -1,0 +1,45 @@
+---
+source: tests/parser.rs
+expression: sorted(result)
+input_file: tests/fixtures/libosmium/t_relations_dupl_member.osm.pbf
+---
+[
+    Statement {
+        elem: Relation,
+        id: 30,
+        ts: 1388534400000,
+        val: indoc! {r#"
+            osmt:type "test";
+            osmm:has osmnode:10;
+            osmnode:10 "none";
+            osmm:has osmnode:10;
+            osmnode:10 "none";
+            osmm:has osmnode:11;
+            osmnode:11 "none";
+            osmm:loc "Point(1.05 1.0)"^^geo:wktLiteral;
+            osmm:type "r";
+            osmm:version "1"^^xsd:integer;
+            osmm:user "test";
+            osmm:timestamp "2014-01-01T00:00:00Z"^^xsd:dateTime;
+            osmm:changeset "1"^^xsd:integer.
+        "}#",
+    },
+    Statement {
+        elem: Relation,
+        id: 31,
+        ts: 1388534400000,
+        val: indoc! {r#"
+            osmt:type "test";
+            osmm:has osmnode:10;
+            osmnode:10 "none";
+            osmm:has osmnode:12;
+            osmnode:12 "none";
+            osmm:loc "Point(1.05 1.0)"^^geo:wktLiteral;
+            osmm:type "r";
+            osmm:version "1"^^xsd:integer;
+            osmm:user "test";
+            osmm:timestamp "2014-01-01T00:00:00Z"^^xsd:dateTime;
+            osmm:changeset "1"^^xsd:integer.
+        "}#",
+    },
+]

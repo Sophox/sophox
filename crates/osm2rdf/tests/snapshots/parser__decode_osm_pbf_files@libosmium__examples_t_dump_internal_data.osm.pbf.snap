@@ -1,0 +1,76 @@
+---
+source: tests/parser.rs
+expression: sorted(result)
+input_file: tests/fixtures/libosmium/examples_t_dump_internal_data.osm.pbf
+---
+[
+    Statement {
+        elem: Way,
+        id: 701800,
+        ts: 1388534400000,
+        val: indoc! {r#"
+            osmt:test:section "mp-geom";
+            osmt:test:id "701";
+            osmm:isClosed "false"^^xsd:boolean;
+            osmm:loc "Point(7.11 1.04)"^^geo:wktLiteral;
+            osmm:type "w";
+            osmm:version "1"^^xsd:integer;
+            osmm:user "test";
+            osmm:timestamp "2014-01-01T00:00:00Z"^^xsd:dateTime;
+            osmm:changeset "1"^^xsd:integer.
+        "}#",
+    },
+    Statement {
+        elem: Way,
+        id: 701801,
+        ts: 1388534400000,
+        val: indoc! {r#"
+            osmt:test:section "mp-geom";
+            osmt:test:id "701";
+            osmm:isClosed "false"^^xsd:boolean;
+            osmm:loc "Point(7.14 1.01)"^^geo:wktLiteral;
+            osmm:type "w";
+            osmm:version "1"^^xsd:integer;
+            osmm:user "test";
+            osmm:timestamp "2014-01-01T00:00:00Z"^^xsd:dateTime;
+            osmm:changeset "1"^^xsd:integer.
+        "}#",
+    },
+    Statement {
+        elem: Relation,
+        id: 701900,
+        ts: 1388534400000,
+        val: indoc! {r#"
+            osmt:type "multipolygon";
+            osmt:test:section "mp-geom";
+            osmt:test:id "701";
+            osmt:landuse "forest";
+            osmm:has osmway:701800;
+            osmway:701800 "outer";
+            osmm:has osmway:701801;
+            osmway:701801 "outer";
+            osmm:loc "Point(7.125 1.025)"^^geo:wktLiteral;
+            osmm:type "r";
+            osmm:version "1"^^xsd:integer;
+            osmm:user "test";
+            osmm:timestamp "2014-01-01T00:00:00Z"^^xsd:dateTime;
+            osmm:changeset "1"^^xsd:integer.
+        "}#",
+    },
+    Statement {
+        elem: Relation,
+        id: 701901,
+        ts: 1388534400000,
+        val: indoc! {r#"
+            osmt:type "multipolygon";
+            osmt:landuse "forest";
+            osmm:has osmway:701802;
+            osmway:701802 "outer";
+            osmm:type "r";
+            osmm:version "1"^^xsd:integer;
+            osmm:user "test";
+            osmm:timestamp "2014-01-01T00:00:00Z"^^xsd:dateTime;
+            osmm:changeset "1"^^xsd:integer.
+        "}#",
+    },
+]

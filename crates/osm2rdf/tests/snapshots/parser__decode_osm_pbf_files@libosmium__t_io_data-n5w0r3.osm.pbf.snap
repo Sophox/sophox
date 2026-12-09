@@ -1,0 +1,58 @@
+---
+source: tests/parser.rs
+expression: sorted(result)
+input_file: tests/fixtures/libosmium/t_io_data-n5w0r3.osm.pbf
+---
+[
+    Statement {
+        elem: Relation,
+        id: 30,
+        ts: 1388534400000,
+        val: indoc! {r#"
+            osmt:type "test";
+            osmm:has osmnode:10;
+            osmnode:10 "none";
+            osmm:loc "Point(1.0 1.0)"^^geo:wktLiteral;
+            osmm:type "r";
+            osmm:version "1"^^xsd:integer;
+            osmm:user "test";
+            osmm:timestamp "2014-01-01T00:00:00Z"^^xsd:dateTime;
+            osmm:changeset "1"^^xsd:integer.
+        "}#",
+    },
+    Statement {
+        elem: Relation,
+        id: 31,
+        ts: 1388534400000,
+        val: indoc! {r#"
+            osmt:type "restriction";
+            osmm:has osmway:20;
+            osmway:20 "from";
+            osmm:has osmnode:11;
+            osmnode:11 "via";
+            osmm:has osmway:22;
+            osmway:22 "to";
+            osmm:loc "Point(1.1 1.0)"^^geo:wktLiteral;
+            osmm:type "r";
+            osmm:version "1"^^xsd:integer;
+            osmm:user "test";
+            osmm:timestamp "2014-01-01T00:00:00Z"^^xsd:dateTime;
+            osmm:changeset "1"^^xsd:integer.
+        "}#",
+    },
+    Statement {
+        elem: Relation,
+        id: 32,
+        ts: 1388534400000,
+        val: indoc! {r#"
+            osmt:test "relinrel";
+            osmm:has osmrel:30;
+            osmrel:30 "none";
+            osmm:type "r";
+            osmm:version "1"^^xsd:integer;
+            osmm:user "test";
+            osmm:timestamp "2014-01-01T00:00:00Z"^^xsd:dateTime;
+            osmm:changeset "1"^^xsd:integer.
+        "}#",
+    },
+]

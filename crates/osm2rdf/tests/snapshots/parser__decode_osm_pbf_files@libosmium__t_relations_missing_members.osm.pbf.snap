@@ -1,0 +1,99 @@
+---
+source: tests/parser.rs
+expression: sorted(result)
+input_file: tests/fixtures/libosmium/t_relations_missing_members.osm.pbf
+---
+[
+    Statement {
+        elem: Node,
+        id: 14,
+        ts: 1388534400000,
+        val: indoc! {r#"
+            osmt:amenity "bench";
+            osmm:loc "Point(1.4 1.0)"^^geo:wktLiteral;
+            osmm:type "n";
+            osmm:version "1"^^xsd:integer;
+            osmm:user "test";
+            osmm:timestamp "2014-01-01T00:00:00Z"^^xsd:dateTime;
+            osmm:changeset "1"^^xsd:integer.
+        "}#",
+    },
+    Statement {
+        elem: Way,
+        id: 20,
+        ts: 1388534400000,
+        val: indoc! {r#"
+            osmt:public_transport "platform";
+            osmm:isClosed "false"^^xsd:boolean;
+            osmm:loc "Point(1.0 1.0)"^^geo:wktLiteral;
+            osmm:type "w";
+            osmm:version "1"^^xsd:integer;
+            osmm:user "test";
+            osmm:timestamp "2014-01-01T00:00:00Z"^^xsd:dateTime;
+            osmm:changeset "1"^^xsd:integer.
+        "}#",
+    },
+    Statement {
+        elem: Way,
+        id: 21,
+        ts: 1388534400000,
+        val: indoc! {r#"
+            osmt:public_transport "platform";
+            osmm:isClosed "false"^^xsd:boolean;
+            osmm:loc "Point(1.3 1.0)"^^geo:wktLiteral;
+            osmm:type "w";
+            osmm:version "1"^^xsd:integer;
+            osmm:user "test";
+            osmm:timestamp "2014-01-01T00:00:00Z"^^xsd:dateTime;
+            osmm:changeset "1"^^xsd:integer.
+        "}#",
+    },
+    Statement {
+        elem: Relation,
+        id: 31,
+        ts: 1388534400000,
+        val: indoc! {r#"
+            osmt:type "public_transport";
+            osmt:public_transport "stop_area";
+            osmm:has osmway:20;
+            osmway:20 "platform";
+            osmm:has osmway:21;
+            osmway:21 "platform";
+            osmm:has osmnode:14;
+            osmnode:14 "";
+            osmm:has osmrel:30;
+            osmrel:30 "building";
+            osmm:has osmnode:15;
+            osmnode:15 "";
+            osmm:has osmrel:32;
+            osmrel:32 "building";
+            osmm:has osmrel:33;
+            osmrel:33 "building";
+            osmm:has osmway:22;
+            osmway:22 "platform";
+            osmm:type "r";
+            osmm:version "1"^^xsd:integer;
+            osmm:user "test";
+            osmm:timestamp "2014-01-01T00:00:00Z"^^xsd:dateTime;
+            osmm:changeset "1"^^xsd:integer.
+        "}#",
+    },
+    Statement {
+        elem: Relation,
+        id: 32,
+        ts: 1388534400000,
+        val: indoc! {r#"
+            osmt:type "multipolygon";
+            osmt:public_transport "platform";
+            osmm:has osmway:23;
+            osmway:23 "outer";
+            osmm:has osmway:24;
+            osmway:24 "inner";
+            osmm:type "r";
+            osmm:version "1"^^xsd:integer;
+            osmm:user "test";
+            osmm:timestamp "2014-01-01T00:00:00Z"^^xsd:dateTime;
+            osmm:changeset "1"^^xsd:integer.
+        "}#",
+    },
+]

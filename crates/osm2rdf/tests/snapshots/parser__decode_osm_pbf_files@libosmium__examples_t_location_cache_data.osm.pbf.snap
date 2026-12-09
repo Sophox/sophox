@@ -1,0 +1,6 @@
+---
+source: tests/parser.rs
+expression: sorted(result)
+input_file: tests/fixtures/libosmium/examples_t_location_cache_data.osm.pbf
+---
+[]

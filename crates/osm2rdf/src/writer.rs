@@ -1,0 +1,247 @@
+//! Writing statements into numbered `osm-000001.ttl.gz` files.
+//!
+//! Statements come in batches from many threads. One thread cuts them into files of about the maximum size, and
+//! several others compress and write the files, as the Python importer's writer processes do.
+
+use std::fs::File;
+use std::io::{self, BufWriter, Write as _};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+
+use flate2::Compression;
+use flate2::write::GzEncoder;
+use log::info;
+
+use crate::parser::Statement;
+use crate::rdf;
+
+/// The statements of one file.
+struct Job {
+    index: u32,
+    statements: Vec<Statement>,
+    /// The latest timestamp of any statement written so far, this file's included, in milliseconds.
+    last_timestamp: i64,
+}
+
+pub struct Writer {
+    sender: SyncSender<Vec<Statement>>,
+    cutter: JoinHandle<()>,
+    writers: Vec<JoinHandle<io::Result<()>>>,
+}
+
+impl Writer {
+    /// Starts the threads. A file is closed once its statements are over `max_file_size` bytes.
+    pub fn start(output_dir: &Path, max_file_size: usize, writers: usize) -> Self {
+        let (sender, batches) = sync_channel::<Vec<Statement>>(writers * 2);
+        let (job_sender, jobs) = sync_channel::<Job>(writers);
+        let jobs = Arc::new(Mutex::new(jobs));
+
+        let cutter = thread::Builder::new()
+            .name("file_cutter".into())
+            .spawn(move || cut_files(&batches, &job_sender, max_file_size))
+            .unwrap();
+
+        let writers = (0..writers)
+            .map(|i| {
+                let jobs = Arc::clone(&jobs);
+                let dir = output_dir.to_path_buf();
+                thread::Builder::new()
+                    .name(format!("gz_writer #{i}"))
+                    .spawn(move || write_files(&dir, &jobs))
+                    .unwrap()
+            })
+            .collect();
+
+        Self {
+            sender,
+            cutter,
+            writers,
+        }
+    }
+
+    /// Queues statements for writing. Fails only if the writing has stopped, because of an error.
+    pub fn send(&self, batch: Vec<Statement>) -> io::Result<()> {
+        self.sender
+            .send(batch)
+            .map_err(|_| io::Error::other("writing the output files has failed"))
+    }
+
+    /// Writes what is left, and returns the first error of any writer.
+    pub fn finish(self) -> io::Result<()> {
+        drop(self.sender);
+        self.cutter.join().expect("the file cutter panicked");
+        let mut result = Ok(());
+        for writer in self.writers {
+            let r = writer.join().expect("a gz writer panicked");
+            if result.is_ok() {
+                result = r;
+            }
+        }
+        result
+    }
+}
+
+fn cut_files(batches: &Receiver<Vec<Statement>>, jobs: &SyncSender<Job>, max_file_size: usize) {
+    // File numbers start at 1, as the Python importer's do
+    let mut next_index = 1;
+    let mut last_timestamp = 0_i64;
+    let mut current = Vec::new();
+    let mut size = 0_usize;
+
+    let mut flush = |statements: Vec<Statement>, last_timestamp: i64| {
+        let job = Job {
+            index: next_index,
+            statements,
+            last_timestamp,
+        };
+        next_index += 1;
+        jobs.send(job).is_ok()
+    };
+
+    while let Ok(batch) = batches.recv() {
+        for statement in batch {
+            last_timestamp = last_timestamp.max(statement.ts);
+            size += statement.val.len();
+            current.push(statement);
+            if size > max_file_size {
+                size = 0;
+                if !flush(std::mem::take(&mut current), last_timestamp) {
+                    return;
+                }
+            }
+        }
+    }
+    if !current.is_empty() {
+        flush(current, last_timestamp);
+    }
+}
+
+fn write_files(dir: &Path, jobs: &Mutex<Receiver<Job>>) -> io::Result<()> {
+    loop {
+        // Hold the lock only while waiting for a job
+        let job = jobs.lock().unwrap().recv();
+        let Ok(job) = job else {
+            return Ok(());
+        };
+        let path = dir.join(format!("osm-{:06}.ttl.gz", job.index));
+        write_file(&path, &job)?;
+    }
+}
+
+fn write_file(path: &PathBuf, job: &Job) -> io::Result<()> {
+    info!("Creating {}", path.display());
+    // Level 3, as the Python importer compresses
+    let file = BufWriter::new(File::create(path)?);
+    let mut gz = GzEncoder::new(file, Compression::new(3));
+    gz.write_all(rdf::file_header().as_bytes())?;
+    for s in &job.statements {
+        write!(gz, "{}:{}\n{}\n", s.elem, s.id, s.val)?;
+    }
+    if let Some(trailer) = rdf::date_modified_trailer(job.last_timestamp) {
+        gz.write_all(trailer.as_bytes())?;
+    }
+    gz.finish()?.flush()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::io::Read as _;
+
+    use flate2::read::GzDecoder;
+
+    use super::*;
+    use crate::str_builder::StringBuf;
+    use crate::utils::{Element, ElementInfo};
+
+    fn statement(id: i64, ts: i64) -> Statement {
+        let info = ElementInfo {
+            milli_timestamp: ts,
+            ..ElementInfo::default()
+        };
+        let val = crate::rdf::node(
+            [("a", "b")].into_iter(),
+            crate::rdf::LatLon { lat: 0.0, lon: 0.0 },
+            &info,
+        )
+        .unwrap();
+        Statement {
+            elem: Element::Node,
+            id,
+            ts,
+            val: StringBuf { buf: val.buf },
+        }
+    }
+
+    fn read(path: &Path) -> String {
+        let mut text = String::new();
+        GzDecoder::new(File::open(path).unwrap())
+            .read_to_string(&mut text)
+            .unwrap();
+        text
+    }
+
+    #[test]
+    fn files_are_cut_by_size_and_numbered_from_one() {
+        let dir = tempfile::tempdir().unwrap();
+        // Each statement is over 100 bytes, so every one ends a file
+        let writer = Writer::start(dir.path(), 100, 2);
+        writer
+            .send(vec![
+                statement(1, 1_388_534_400_000),
+                statement(2, 1_388_534_500_000),
+            ])
+            .unwrap();
+        writer.send(vec![statement(3, 1_000_000)]).unwrap();
+        writer.finish().unwrap();
+
+        let mut names: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            [
+                "osm-000001.ttl.gz",
+                "osm-000002.ttl.gz",
+                "osm-000003.ttl.gz"
+            ]
+        );
+
+        let first = read(&dir.path().join("osm-000001.ttl.gz"));
+        assert!(first.starts_with(&rdf::file_header()));
+        assert!(first.contains("\nosmnode:1\nosmt:a \"b\";\n"));
+        assert!(!first.contains("osmnode:2"));
+        // the latest time so far, with no newline after it
+        assert!(
+            first.ends_with(
+                "\nosmroot: schema:dateModified \"2014-01-01T00:00:00Z\"^^xsd:dateTime ."
+            )
+        );
+        let second = read(&dir.path().join("osm-000002.ttl.gz"));
+        assert!(second.contains("osmnode:2") && second.ends_with("T00:01:40Z\"^^xsd:dateTime ."));
+        // the third has only an old statement, and the file keeps the latest time of the files before
+        let third = read(&dir.path().join("osm-000003.ttl.gz"));
+        assert!(third.contains("osmnode:3") && third.ends_with("T00:01:40Z\"^^xsd:dateTime ."));
+    }
+
+    #[test]
+    fn no_statements_no_files() {
+        let dir = tempfile::tempdir().unwrap();
+        Writer::start(dir.path(), 100, 1).finish().unwrap();
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn old_files_only_get_no_trailer() {
+        let dir = tempfile::tempdir().unwrap();
+        let writer = Writer::start(dir.path(), 1 << 20, 1);
+        writer.send(vec![statement(1, 1_000_000)]).unwrap();
+        writer.finish().unwrap();
+        let text = read(&dir.path().join("osm-000001.ttl.gz"));
+        assert!(!text.contains("dateModified") && text.ends_with(".\n\n"));
+    }
+}
