@@ -1140,6 +1140,7 @@ dependencies = [
  "flate2",
  "geo-types",
  "i_overlay",
+ "memchr",
  "memmap2",
  "rayon",
  "rustix",

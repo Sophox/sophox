@@ -100,12 +100,14 @@ pub fn node<'t>(
     Some(value.finalize(Element::Node, info))
 }
 
-/// The statements of a way. `loc` is the point on the way, or why there is none.
+/// The statements of a way. `loc` is the point on the way, or why there is none. `geometry` is the WKT of the way's full
+/// geometry, which becomes a node of its own, the `geo:hasGeometry` of the way.
 pub fn way<'t>(
     id: i64,
     tags: impl Iterator<Item = (&'t str, &'t str)>,
     is_closed: bool,
     loc: Option<Result<LatLon, LocError>>,
+    geometry: Option<&str>,
     info: &ElementInfo,
 ) -> StringBuf {
     let mut value = StringBuf::default();
@@ -122,7 +124,25 @@ pub fn way<'t>(
         Some(Err(e)) => value.add_value("osmm:loc:error", XsdStr(&e.message(id))),
         None => {}
     }
-    value.finalize(Element::Way, info)
+    finish(value, Element::Way, id, geometry, info)
+}
+
+/// Ends the object's statements, with the link to its geometry in them if there is one, and then the geometry's.
+fn finish(
+    mut value: StringBuf,
+    element: Element,
+    id: i64,
+    geometry: Option<&str>,
+    info: &ElementInfo,
+) -> StringBuf {
+    if geometry.is_some() {
+        value.add_has_geometry(element, id);
+    }
+    let mut value = value.finalize(element, info);
+    if let Some(wkt) = geometry {
+        value.add_geometry_node(element, id, wkt);
+    }
+    value
 }
 
 /// The statements of a relation. Each member gives two: the relation `osmm:has` the member, and the member's role,
@@ -132,10 +152,14 @@ pub fn way<'t>(
 /// osmrel:123  osmm:has    osmway:456
 /// osmrel:123  osmway:456  "inner"
 /// ```
+///
+/// `geometry` is as for [`way`].
 pub fn relation<'t, 'm>(
+    id: i64,
     tags: impl Iterator<Item = (&'t str, &'t str)>,
     members: impl Iterator<Item = Member<'m>>,
     loc: Option<LatLon>,
+    geometry: Option<&str>,
     info: &ElementInfo,
 ) -> StringBuf {
     let mut value = StringBuf::default();
@@ -153,7 +177,7 @@ pub fn relation<'t, 'm>(
             },
         );
     }
-    value.finalize(Element::Relation, info)
+    finish(value, Element::Relation, id, geometry, info)
 }
 
 #[cfg(test)]
@@ -209,8 +233,17 @@ mod tests {
     #[test]
     fn ways() {
         let loc = LatLon { lat: 2.0, lon: 1.0 };
-        let way =
-            |is_closed, loc| way(7, [("highway", "x")].into_iter(), is_closed, loc, &INFO).buf;
+        let way = |is_closed, loc| {
+            way(
+                7,
+                [("highway", "x")].into_iter(),
+                is_closed,
+                loc,
+                None,
+                &INFO,
+            )
+            .buf
+        };
         let tail = META.replace("\"n\"", "\"w\"");
         assert_eq!(
             way(true, Some(Ok(loc))),
@@ -238,6 +271,39 @@ mod tests {
     }
 
     #[test]
+    fn geometry_is_a_node_of_its_own_with_a_full_iri() {
+        let tail = META.replace("\"n\"", "\"w\"");
+        let way = way(
+            7,
+            [("highway", "x")].into_iter(),
+            false,
+            None,
+            Some("LINESTRING(0 0,1 1)"),
+            &INFO,
+        );
+        assert_eq!(
+            way.buf,
+            format!(
+                "osmt:highway \"x\";\nosmm:isClosed \"false\"^^xsd:boolean;\ngeo:hasGeometry <https://www.openstreetmap.org/geom/way/7>;\n{tail}<https://www.openstreetmap.org/geom/way/7>\ngeo:asWKT \"LINESTRING(0 0,1 1)\"^^geo:wktLiteral.\n"
+            )
+        );
+        let rel = relation(
+            9,
+            std::iter::empty(),
+            std::iter::empty(),
+            None,
+            Some("POLYGON EMPTY"),
+            &INFO,
+        );
+        assert!(rel.buf.starts_with(
+            "geo:hasGeometry <https://www.openstreetmap.org/geom/relation/9>;\nosmm:type \"r\""
+        ));
+        assert!(rel.buf.ends_with(
+            "<https://www.openstreetmap.org/geom/relation/9>\ngeo:asWKT \"POLYGON EMPTY\"^^geo:wktLiteral.\n"
+        ));
+    }
+
+    #[test]
     fn relations_have_a_role_statement_for_every_member_even_empty() {
         let members = [
             Member {
@@ -257,9 +323,11 @@ mod tests {
             },
         ];
         let rel = relation(
+            9,
             [("type", "x")].into_iter(),
             members.into_iter(),
             Some(LatLon { lat: 1.0, lon: 2.0 }),
+            None,
             &INFO,
         );
         assert_eq!(

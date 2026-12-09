@@ -1,13 +1,12 @@
 //! The locations in the RDF: the point of a way, and the point of a relation.
 
 use std::cmp::Ordering;
-use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
 use geo::{Centroid as _, Coord, InteriorPoint as _, LineString, MultiPoint, Point};
-use osmflow::nodes::NodeReader;
-use osmflow::{GeometryError, Locator, Member, MemberType, Tags, Way};
+use osmflow::{Member, MemberType};
 
 use crate::rdf::{LatLon, LocError};
+use crate::render::Lookup;
 
 impl From<Point<f64>> for LatLon {
     fn from(p: Point<f64>) -> Self {
@@ -32,86 +31,6 @@ pub fn interior_point(line: LineString<f64>) -> Result<LatLon, LocError> {
         .interior_point()
         .map(Into::into)
         .ok_or(LocError::TooFewPoints)
-}
-
-/// The `osmm:loc` of a way, from the locations of its nodes.
-pub fn way_loc<R: NodeReader>(
-    locator: &mut Locator<R>,
-    way: &Way<'_, Tags>,
-) -> Result<LatLon, LocError> {
-    match locator.line_string(way) {
-        Ok(line) => interior_point(line),
-        Err(GeometryError::MissingNode(_)) => Err(LocError::InvalidLocation),
-        Err(_) => Err(LocError::TooFewPoints),
-    }
-}
-
-/// Whether a way is closed, as libosmium says it: it has nodes, and the first and the last are the same node.
-pub fn is_closed(way: &Way<'_, Tags>) -> bool {
-    let mut refs = way.refs();
-    let first = refs.next();
-    first.is_some() && first == refs.last().or(first)
-}
-
-/// The points of the ways that relations have as members, kept for the relations that come after them, as filled by
-/// many threads at once.
-///
-/// It holds a sorted list of the wanted way IDs, which a scan of the relations makes, and for each one two atomics for
-/// the point, so a way costs 24 bytes, with no hashing and no locks: a lookup is a binary search. A way whose point is
-/// not set (it has none, or has not been read) reads as having no point.
-pub struct WayPoints {
-    ids: Vec<i64>,
-    lon: Vec<AtomicU64>,
-    lat: Vec<AtomicU64>,
-}
-
-/// The bits of a NaN, which no point has.
-const UNSET: u64 = f64::NAN.to_bits();
-
-impl WayPoints {
-    pub fn new(mut ids: Vec<i64>) -> Self {
-        ids.sort_unstable();
-        ids.dedup();
-        let unset = || (0..ids.len()).map(|_| AtomicU64::new(UNSET)).collect();
-        let (lon, lat) = (unset(), unset());
-        Self { ids, lon, lat }
-    }
-
-    /// The number of ways that points are wanted for.
-    pub fn len(&self) -> usize {
-        self.ids.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.ids.is_empty()
-    }
-
-    fn index(&self, id: i64) -> Option<usize> {
-        self.ids.binary_search(&id).ok()
-    }
-
-    /// Whether the point of way `id` is wanted.
-    pub fn wants(&self, id: i64) -> bool {
-        match (self.ids.first(), self.ids.last()) {
-            (Some(&first), Some(&last)) if (first..=last).contains(&id) => self.index(id).is_some(),
-            _ => false,
-        }
-    }
-
-    /// Keeps the point of way `id`, if it is wanted.
-    pub fn set(&self, id: i64, point: LatLon) {
-        if let Some(i) = self.index(id) {
-            self.lon[i].store(point.lon.to_bits(), AtomicOrdering::Relaxed);
-            self.lat[i].store(point.lat.to_bits(), AtomicOrdering::Relaxed);
-        }
-    }
-
-    pub fn get(&self, id: i64) -> Option<LatLon> {
-        let i = self.index(id)?;
-        let lon = f64::from_bits(self.lon[i].load(AtomicOrdering::Relaxed));
-        let lat = f64::from_bits(self.lat[i].load(AtomicOrdering::Relaxed));
-        (!lon.is_nan() && !lat.is_nan()).then_some(LatLon { lat, lon })
-    }
 }
 
 /// Whether a relation's `osmm:loc` is computed at all: not when it has relation members, as `updateRelLoc.py` leaves
@@ -143,17 +62,16 @@ fn cmp_as_text(a: i64, b: i64) -> Ordering {
 }
 
 /// The `osmm:loc` of a relation, as `updateRelLoc.py` makes it: the centroid, which is the mean, of a multipoint of
-/// the locations of the member nodes, and the points of the member ways (`ways`).
+/// the locations of the member nodes, and the points of the member ways ([`Lookup::way_point`]).
 ///
 /// Members that have no location are left out, as are relation members, which `updateRelLoc.py` cannot place yet, so
 /// it gives no location to a relation that has any. Nothing is given for a relation with no located members. Each
 /// member counts once, even if the relation lists it more than once, as the RDF has only one `osmm:has` statement for
 /// it, and the points are added in the order of the members' URLs, as the Python code sorts them, so the sum rounds the
 /// same way.
-pub fn relation_loc<'a, R: NodeReader>(
+pub fn relation_loc<'a>(
     members: impl Iterator<Item = Member<'a>>,
-    locator: &mut Locator<R>,
-    ways: &WayPoints,
+    lookup: &(impl Lookup + ?Sized),
 ) -> Option<LatLon> {
     let mut members: Vec<Member> = members.collect();
     if !wants_rel_loc(members.iter().copied()) {
@@ -169,13 +87,13 @@ pub fn relation_loc<'a, R: NodeReader>(
     let points: Vec<Point<f64>> = members
         .iter()
         .filter_map(|m| match m.kind {
-            MemberType::Node => locator.location(m.id).map(|loc| {
+            MemberType::Node => lookup.node(m.id).map(|loc| {
                 Point::from(Coord {
                     x: loc.lon_degrees(),
                     y: loc.lat_degrees(),
                 })
             }),
-            MemberType::Way => ways.get(m.id).map(|p| Point::new(p.lon, p.lat)),
+            MemberType::Way => lookup.way_point(m.id).map(|p| Point::new(p.lon, p.lat)),
             MemberType::Relation => None,
         })
         .collect();
@@ -185,9 +103,9 @@ pub fn relation_loc<'a, R: NodeReader>(
 #[cfg(test)]
 mod tests {
     use osmflow::Location;
-    use osmflow::nodes::{MemoryStore, NodeRead as _, NodeStore as _};
 
     use super::*;
+    use crate::render::MemoryLookup;
 
     fn line(points: &[(f64, f64)]) -> LineString<f64> {
         points.iter().copied().collect()
@@ -241,21 +159,6 @@ mod tests {
     }
 
     #[test]
-    fn way_points_keep_only_wanted_ways() {
-        let points = WayPoints::new(vec![30, 10, 20, 10]);
-        assert_eq!(points.len(), 3);
-        assert!(points.wants(10) && points.wants(20) && points.wants(30));
-        assert!(!points.wants(5) && !points.wants(15) && !points.wants(31));
-        assert_eq!(points.get(20), None);
-        points.set(20, ll(1.5, -2.5));
-        points.set(99, ll(9., 9.));
-        assert_eq!(points.get(20), Some(ll(1.5, -2.5)));
-        assert_eq!(points.get(10), None);
-        assert_eq!(points.get(99), None);
-        assert!(!WayPoints::new(Vec::new()).wants(0));
-    }
-
-    #[test]
     fn member_order_is_that_of_the_urls() {
         // "10" < "9" as text
         assert_eq!(cmp_as_text(10, 9), Ordering::Less);
@@ -271,20 +174,17 @@ mod tests {
 
     #[test]
     fn relation_loc_is_the_centroid_of_nodes_and_way_points() {
-        let mut store = MemoryStore::new();
+        let mut lookup = MemoryLookup::default();
         // 10: (lon 1, lat 1), 11: (lon 3, lat 5)
-        store
-            .set(10, Location::new(10_000_000, 10_000_000))
-            .unwrap();
-        store
-            .set(11, Location::new(50_000_000, 30_000_000))
-            .unwrap();
-        let ways = WayPoints::new(vec![20, 21]);
-        ways.set(20, ll(8., 0.));
-        let mut locator = Locator::new(store.reader());
-        let mut loc = |members: &[Member<'static>]| {
-            relation_loc(members.iter().copied(), &mut locator, &ways)
-        };
+        lookup.add_node(10, Location::new(10_000_000, 10_000_000));
+        lookup.add_node(11, Location::new(50_000_000, 30_000_000));
+        // Way 20 has its point at (8, 0): the middle vertex. Way 21 has no nodes that are known.
+        for (id, lat) in [(30, -10_000_000), (31, 0), (32, 10_000_000)] {
+            lookup.add_node(id, Location::new(lat, 80_000_000));
+        }
+        lookup.add_way(20, vec![30, 31, 32]);
+        lookup.add_way(21, vec![99, 98]);
+        let loc = |members: &[Member<'static>]| relation_loc(members.iter().copied(), &lookup);
         use MemberType::{Node, Relation, Way};
 
         assert_eq!(loc(&[member(Node, 10)]), Some(ll(1., 1.)));
@@ -319,15 +219,13 @@ mod tests {
     #[test]
     fn relation_loc_adds_points_in_url_order() {
         // Added as 10, 11, 9 (text order) the longitudes sum to a different float than as 9, 10, 11
-        let mut store = MemoryStore::new();
+        let mut lookup = MemoryLookup::default();
         for (id, lon) in [(9, 22_000_000), (10, 1_000_000), (11, 2_000_000)] {
-            store.set(id, Location::new(0, lon)).unwrap();
+            lookup.add_node(id, Location::new(0, lon));
         }
         assert_ne!((0.1 + 0.2 + 2.2) / 3.0, (2.2 + 0.1 + 0.2) / 3.0);
-        let ways = WayPoints::new(Vec::new());
-        let mut locator = Locator::new(store.reader());
         let members = [11, 9, 10].map(|id| member(MemberType::Node, id));
-        let p = relation_loc(members.iter().copied(), &mut locator, &ways).unwrap();
+        let p = relation_loc(members.iter().copied(), &lookup).unwrap();
         assert_eq!(p.lon, (0.1 + 0.2 + 2.2) / 3.0);
     }
 

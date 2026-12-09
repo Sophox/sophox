@@ -8,8 +8,11 @@ use clap::{ArgAction, Parser, Subcommand, ValueEnum};
 pub mod geom;
 pub mod parser;
 pub mod rdf;
+pub mod render;
 pub mod str_builder;
 pub mod utils;
+pub mod way_data;
+pub mod wkt;
 pub mod writer;
 
 // const PLANET_URL: &str = "https://planet.openstreetmap.org/replication/minute";
@@ -58,6 +61,10 @@ pub enum Command {
         /// `osm2rdf-nodes.cache` in the output directory. A store that is already loaded is not reused.
         #[arg(short = 'c', long, value_name = "file")]
         node_cache: Option<PathBuf>,
+        /// Do not give ways and relations a full geometry (a `geo:hasGeometry` node with a WKT polygon, line or
+        /// collection). Without it, relations' member ways are not kept in memory.
+        #[arg(long)]
+        skip_geometry: bool,
         /// Do not give ways an `osmm:loc`, a point on the way. This leaves out loading node locations, unless
         /// `--add-rel-loc` needs them.
         #[arg(long)]

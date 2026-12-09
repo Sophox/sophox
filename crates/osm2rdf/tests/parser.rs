@@ -31,6 +31,7 @@ fn decode_osm_pbf_files() {
             let opts = ConvertOptions {
                 way_geo: true,
                 add_rel_loc: true,
+                geometry: true,
             };
             let (result, _stats) = parser::convert_to_vec(&reader, opts).unwrap();
             insta::assert_debug_snapshot!(sorted(result));
@@ -51,6 +52,7 @@ fn rel_loc_is_the_only_difference() {
         let opts = ConvertOptions {
             way_geo: true,
             add_rel_loc,
+            geometry: true,
         };
         sorted(parser::convert_to_vec(&reader, opts).unwrap().0)
     };
@@ -156,10 +158,13 @@ fn ttl_blocks(ttl: &str) -> (String, std::collections::BTreeMap<String, Vec<Stri
 /// The Python importer is the spec: without relation locations, which Python adds later, the output must be the same.
 #[test]
 fn same_as_python_importer() {
-    let rust: String = convert_to_ttl("osm2rdf/dense_sophox.osm.pbf", &["--add-rel-loc=false"])
-        .into_iter()
-        .map(|(_, content)| content)
-        .collect();
+    let rust: String = convert_to_ttl(
+        "osm2rdf/dense_sophox.osm.pbf",
+        &["--add-rel-loc=false", "--skip-geometry"],
+    )
+    .into_iter()
+    .map(|(_, content)| content)
+    .collect();
     let python = fs::read_to_string(fixture("osm2rdf/python/dense_sophox.ttl")).unwrap();
     let (rust_header, rust_blocks) = ttl_blocks(&rust);
     let (python_header, python_blocks) = ttl_blocks(&python);

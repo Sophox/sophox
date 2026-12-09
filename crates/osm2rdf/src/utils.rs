@@ -1,6 +1,7 @@
 use std::fmt::{Debug, Display};
 
 use osmflow::Info;
+use osmflow::osc::Meta;
 
 /// Counters of what a run did, as the Python importer reports them.
 #[derive(Clone, Default, Debug, PartialEq, Eq)]
@@ -18,6 +19,14 @@ pub struct Stats {
     pub way_loc_errors: u64,
     /// Relations that got an `osmm:loc`, with `--add-rel-loc`.
     pub rel_locs: u64,
+    /// Ways and relations that got a full geometry.
+    pub geometries: u64,
+    /// Ways and relations whose geometry was left out because a node or member way is not in the data, as in an
+    /// extract.
+    pub geometry_missing_data: u64,
+    /// Ways and relations whose geometry was left out because it is not valid: a line of one place, or member ways
+    /// that join into no ring.
+    pub geometry_invalid: u64,
     pub blocks: u64,
 }
 
@@ -32,6 +41,9 @@ impl Stats {
         self.deleted_ways += other.deleted_ways;
         self.way_loc_errors += other.way_loc_errors;
         self.rel_locs += other.rel_locs;
+        self.geometries += other.geometries;
+        self.geometry_missing_data += other.geometry_missing_data;
+        self.geometry_invalid += other.geometry_invalid;
         self.blocks += other.blocks;
     }
 }
@@ -75,6 +87,20 @@ impl<'a> From<Option<Info<'a>>> for ElementInfo<'a> {
             user: info.user,
             milli_timestamp: info.timestamp.as_millis(),
             changeset: info.changeset,
+        }
+    }
+}
+
+/// The metadata of an object of an osmChange file, where it may be missing: as for a PBF file's, it reads as 0, an
+/// empty user and the epoch. Whether the object is deleted is the section of the file it is in, so it is not set.
+impl<'a> From<&'a Meta> for ElementInfo<'a> {
+    fn from(meta: &'a Meta) -> Self {
+        Self {
+            is_deleted: false,
+            version: i64::from(meta.version.unwrap_or(0).max(0)),
+            user: meta.user.as_deref().unwrap_or(""),
+            milli_timestamp: meta.timestamp.map_or(0, |t| t.as_millis()),
+            changeset: meta.changeset.unwrap_or(0),
         }
     }
 }

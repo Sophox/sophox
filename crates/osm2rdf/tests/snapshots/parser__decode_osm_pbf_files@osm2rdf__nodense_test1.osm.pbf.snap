@@ -30,11 +30,14 @@ input_file: tests/fixtures/osm2rdf/nodense_test1.osm.pbf
             osmt:highway "primary";
             osmm:isClosed "false"^^xsd:boolean;
             osmm:loc "Point(1.0 1.0)"^^geo:wktLiteral;
+            geo:hasGeometry <https://www.openstreetmap.org/geom/way/20>;
             osmm:type "w";
             osmm:version "1"^^xsd:integer;
             osmm:user "test";
             osmm:timestamp "2014-01-01T00:00:00Z"^^xsd:dateTime;
             osmm:changeset "1"^^xsd:integer.
+            <https://www.openstreetmap.org/geom/way/20>
+            geo:asWKT "LINESTRING(1 1,1.1 1)"^^geo:wktLiteral.
         "}#",
     },
     Statement {
@@ -45,11 +48,14 @@ input_file: tests/fixtures/osm2rdf/nodense_test1.osm.pbf
             osmt:highway "residential";
             osmm:isClosed "false"^^xsd:boolean;
             osmm:loc "Point(1.1 1.0)"^^geo:wktLiteral;
+            geo:hasGeometry <https://www.openstreetmap.org/geom/way/21>;
             osmm:type "w";
             osmm:version "1"^^xsd:integer;
             osmm:user "test";
             osmm:timestamp "2014-01-01T00:00:00Z"^^xsd:dateTime;
             osmm:changeset "1"^^xsd:integer.
+            <https://www.openstreetmap.org/geom/way/21>
+            geo:asWKT "LINESTRING(1.1 1,1.2 1)"^^geo:wktLiteral.
         "}#",
     },
     Statement {
@@ -61,11 +67,14 @@ input_file: tests/fixtures/osm2rdf/nodense_test1.osm.pbf
             osmm:has osmnode:10;
             osmnode:10 "none";
             osmm:loc "Point(1.0 1.0)"^^geo:wktLiteral;
+            geo:hasGeometry <https://www.openstreetmap.org/geom/relation/30>;
             osmm:type "r";
             osmm:version "1"^^xsd:integer;
             osmm:user "test";
             osmm:timestamp "2014-01-01T00:00:00Z"^^xsd:dateTime;
             osmm:changeset "1"^^xsd:integer.
+            <https://www.openstreetmap.org/geom/relation/30>
+            geo:asWKT "GEOMETRYCOLLECTION(POINT(1 1))"^^geo:wktLiteral.
         "}#",
     },
     Statement {
@@ -81,11 +90,14 @@ input_file: tests/fixtures/osm2rdf/nodense_test1.osm.pbf
             osmm:has osmway:22;
             osmway:22 "to";
             osmm:loc "Point(1.05 1.0)"^^geo:wktLiteral;
+            geo:hasGeometry <https://www.openstreetmap.org/geom/relation/31>;
             osmm:type "r";
             osmm:version "1"^^xsd:integer;
             osmm:user "test";
             osmm:timestamp "2014-01-01T00:00:00Z"^^xsd:dateTime;
             osmm:changeset "1"^^xsd:integer.
+            <https://www.openstreetmap.org/geom/relation/31>
+            geo:asWKT "GEOMETRYCOLLECTION(LINESTRING(1 1,1.1 1),POINT(1.1 1))"^^geo:wktLiteral.
         "}#",
     },
     Statement {

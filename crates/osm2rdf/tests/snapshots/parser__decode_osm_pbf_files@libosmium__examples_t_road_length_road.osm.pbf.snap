@@ -55,11 +55,14 @@ input_file: tests/fixtures/libosmium/examples_t_road_length_road.osm.pbf
             osmt:surface "asphalt";
             osmm:isClosed "false"^^xsd:boolean;
             osmm:loc "Point(13.7247917 51.0289617)"^^geo:wktLiteral;
+            geo:hasGeometry <https://www.openstreetmap.org/geom/way/4428564>;
             osmm:type "w";
             osmm:version "21"^^xsd:integer;
             osmm:user "Seandebasti";
             osmm:timestamp "2014-10-14T04:09:13Z"^^xsd:dateTime;
             osmm:changeset "26063898"^^xsd:integer.
+            <https://www.openstreetmap.org/geom/way/4428564>
+            geo:asWKT "LINESTRING(13.7243263 51.0307642,13.7243895 51.0305821,13.7245892 51.0297991,13.7246367 51.0295979,13.7246429 51.0295717,13.7246974 51.0293536,13.724714 51.0292872,13.7247246 51.0292437,13.7247628 51.0290875,13.7247917 51.0289617,13.7248159 51.0288568,13.724897 51.0285248,13.7249179 51.0284283,13.7249734 51.0282021,13.7249813 51.02817,13.7249973 51.0281018,13.7250806 51.0277456,13.7251275 51.0275477,13.7251464 51.0274683,13.7252197 51.0271601)"^^geo:wktLiteral.
         "}#",
     },
 ]

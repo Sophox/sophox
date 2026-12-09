@@ -1,11 +1,16 @@
 //! Converting a PBF file into RDF statements, in passes over the file with osmflow:
 //!
-//! 1. With `add_rel_loc`, a scan of the relations for the IDs of the ways they have as members.
+//! 1. With `add_rel_loc` or `geometry`, a scan of the relations for the IDs of the ways they have as members.
 //! 2. The locations of all nodes, loaded into a node store.
-//! 3. The nodes and ways, in parallel, with the points of the wanted ways kept; the node store gives the locations of
-//!    the ways' nodes.
-//! 4. With `add_rel_loc`, the relations, in parallel, which need those points. Without it, they are part of pass 3.
+//! 3. The nodes and ways, in parallel, with the points and node lists of the wanted ways kept ([`WayData`]); the node
+//!    store gives the locations of the ways' nodes.
+//! 4. With `add_rel_loc` or `geometry`, the relations, in parallel, which need that data. Without them, they are part
+//!    of pass 3.
+//!
+//! The statements of each object are made by [`render`](crate::render), which an updater uses as well.
 
+use std::borrow::Cow;
+use std::cell::RefCell;
 use std::io;
 use std::sync::Mutex;
 use std::time::Instant;
@@ -18,10 +23,12 @@ use osmflow::{
     nodes::{DenseStore, PagedStore},
 };
 
-use crate::geom::{self, WayPoints};
-use crate::rdf::{self, LatLon};
+use crate::geom;
+use crate::rdf::LatLon;
+use crate::render::{self, Lookup};
 use crate::str_builder::StringBuf;
 use crate::utils::{Element, ElementInfo, Stats};
+use crate::way_data::{NodeBatch, WayData};
 use crate::writer::Writer;
 use crate::{Args, Command, NodeStoreKind};
 
@@ -37,29 +44,37 @@ pub struct Statement {
 }
 
 /// What a conversion does.
-#[derive(Debug, Clone, Copy)]
-pub struct ConvertOptions {
-    /// Gives ways an `osmm:loc`, a point on the way.
-    pub way_geo: bool,
-    /// Gives relations an `osmm:loc`, as `updateRelLoc.py` does.
-    pub add_rel_loc: bool,
-}
-
-impl ConvertOptions {
-    /// Whether node locations are looked up at all.
-    pub fn needs_nodes(&self) -> bool {
-        self.way_geo || self.add_rel_loc
-    }
-}
+pub type ConvertOptions = render::Options;
 
 type Sink<'a> = dyn Fn(Vec<Statement>) -> io::Result<()> + Sync + 'a;
 
 struct Ctx<'a> {
     opts: ConvertOptions,
-    /// The ways that relations need the points of.
-    way_points: &'a WayPoints,
-    stats: Mutex<Stats>,
+    /// The ways that relations need data of.
+    ways: &'a WayData,
+    stats: &'a Mutex<Stats>,
     sink: &'a Sink<'a>,
+}
+
+/// What a thread knows about the file: node locations from the node store, and the data kept of relations' ways.
+struct PbfLookup<'a, R> {
+    // `Lookup` reads through `&self`, and the locator needs `&mut self` to read
+    locator: RefCell<&'a mut Locator<R>>,
+    ways: &'a WayData,
+}
+
+impl<R: osmflow::nodes::NodeReader> Lookup for PbfLookup<'_, R> {
+    fn node(&self, id: i64) -> Option<Location> {
+        self.locator.borrow_mut().location(id)
+    }
+
+    fn way_nodes(&self, id: i64) -> Option<Cow<'_, [i64]>> {
+        self.ways.nodes(id).map(Cow::Owned)
+    }
+
+    fn way_point(&self, id: i64) -> Option<LatLon> {
+        self.ways.point(id)
+    }
 }
 
 /// Loads the nodes of a file into the store. A file that is not sorted, or has several versions of its objects, needs
@@ -102,8 +117,9 @@ fn load_nodes<S: NodeStore>(reader: &PbfReader, store: &mut S) -> anyhow::Result
     Ok(unique.len() as u64)
 }
 
-/// The IDs of the ways that relations that get a location have as members.
-fn wanted_ways(reader: &PbfReader) -> Result<Vec<i64>, PbfError> {
+/// The IDs of the ways that relations have as members: with `all`, those of every relation, which geometries need;
+/// otherwise only those of the relations that get a location.
+fn wanted_ways(reader: &PbfReader, all: bool) -> Result<Vec<i64>, PbfError> {
     let ways = Mutex::new(Vec::new());
     let select = Select::all()
         .without_nodes()
@@ -113,7 +129,7 @@ fn wanted_ways(reader: &PbfReader) -> Result<Vec<i64>, PbfError> {
     reader.par_unordered(select, |block| {
         let mut ids = Vec::new();
         for rel in block.relations() {
-            if geom::wants_rel_loc(rel.members()) {
+            if all || geom::wants_rel_loc(rel.members()) {
                 ids.extend(
                     rel.members()
                         .filter(|m| m.kind == osmflow::MemberType::Way)
@@ -138,18 +154,20 @@ where
     S: NodeStore,
     for<'s> S::Reader<'s>: Send,
 {
+    // Relations come after every way they use, in a pass of their own, if they need data of ways
+    let two_passes = opts.add_rel_loc || opts.geometry;
     let t = Instant::now();
-    let way_points = if opts.add_rel_loc {
-        let ids = wanted_ways(reader).context("scanning relations")?;
-        let points = WayPoints::new(ids);
+    let mut ways = if two_passes {
+        let ids = wanted_ways(reader, opts.geometry).context("scanning relations")?;
+        let ways = WayData::new(ids, opts.add_rel_loc, opts.geometry);
         info!(
             "{} ways are members of relations, found in {:.1?}",
-            points.len(),
+            ways.len(),
             t.elapsed()
         );
-        points
+        ways
     } else {
-        WayPoints::new(Vec::new())
+        WayData::new(Vec::new(), false, false)
     };
 
     if opts.needs_nodes() {
@@ -158,15 +176,16 @@ where
         info!("Loaded {count} node locations in {:.1?}", t.elapsed());
     }
 
-    let ctx = Ctx {
-        opts,
-        way_points: &way_points,
-        stats: Mutex::default(),
-        sink,
-    };
+    let stats = Mutex::default();
     let store: &S = store;
     let t = Instant::now();
-    if opts.add_rel_loc {
+    if two_passes {
+        let ctx = Ctx {
+            opts,
+            ways: &ways,
+            stats: &stats,
+            sink,
+        };
         // Every way must have been seen before the first relation, which a file not sorted by type does not promise
         reader.par_resolve(
             Select::all().without_relations(),
@@ -174,6 +193,18 @@ where
             |block, locator| convert_block(&ctx, &block, locator),
         )?;
         info!("Nodes and ways done in {:.1?}", t.elapsed());
+        ways.freeze();
+        info!(
+            "The points and nodes of {} ways take {:.1} MB",
+            ways.len(),
+            ways.memory_bytes() as f64 / 1e6
+        );
+        let ctx = Ctx {
+            opts,
+            ways: &ways,
+            stats: &stats,
+            sink,
+        };
         let t = Instant::now();
         let rels = Select::all().without_nodes().without_ways();
         reader.par_resolve(rels, store, |block, locator| {
@@ -181,12 +212,18 @@ where
         })?;
         info!("Relations done in {:.1?}", t.elapsed());
     } else {
+        let ctx = Ctx {
+            opts,
+            ways: &ways,
+            stats: &stats,
+            sink,
+        };
         reader.par_resolve(Select::all(), store, |block, locator| {
             convert_block(&ctx, &block, locator)
         })?;
         info!("Converted in {:.1?}", t.elapsed());
     }
-    Ok(ctx.stats.into_inner().unwrap())
+    Ok(stats.into_inner().unwrap())
 }
 
 fn convert_block<R: osmflow::nodes::NodeReader>(
@@ -199,6 +236,10 @@ fn convert_block<R: osmflow::nodes::NodeReader>(
         ..Stats::default()
     };
     let mut out = Vec::new();
+    let lookup = PbfLookup {
+        locator: RefCell::new(locator),
+        ways: ctx.ways,
+    };
 
     for node in block.nodes() {
         let info: ElementInfo = node.info().into();
@@ -207,11 +248,7 @@ fn convert_block<R: osmflow::nodes::NodeReader>(
             continue;
         }
         let loc = Location::new(node.decimicro_lat(), node.decimicro_lon());
-        let loc = LatLon {
-            lat: loc.lat_degrees(),
-            lon: loc.lon_degrees(),
-        };
-        match rdf::node(node.tags(), loc, &info) {
+        match render::node(node.tags(), loc, &info) {
             Some(val) => {
                 stats.added_nodes += 1;
                 out.push(statement(Element::Node, node.id(), &info, val));
@@ -220,31 +257,38 @@ fn convert_block<R: osmflow::nodes::NodeReader>(
         }
     }
 
+    let mut refs = Vec::new();
+    let mut batch = NodeBatch::default();
     for way in block.ways() {
         let info: ElementInfo = way.info().into();
         if info.is_deleted {
             stats.deleted_ways += 1;
             continue;
         }
-        let want_point = ctx.way_points.wants(way.id());
-        let loc = if ctx.opts.way_geo || want_point {
-            let loc = geom::way_loc(locator, &way);
-            if let Ok(p) = loc {
-                ctx.way_points.set(way.id(), p);
-            }
-            Some(loc)
-        } else {
-            None
-        };
+        refs.clear();
+        refs.extend(way.refs());
         // `--skip-way-geo` leaves the point out of the file, but relations may still use it
-        let written = if ctx.opts.way_geo { loc } else { None };
-        if let Some(Err(_)) = written {
-            stats.way_loc_errors += 1;
+        let wanted = ctx.ways.wants(way.id());
+        let r = render::way(
+            way.id(),
+            way.tags(),
+            &refs,
+            &lookup,
+            &ctx.opts,
+            wanted && ctx.opts.add_rel_loc,
+            &info,
+        );
+        if wanted {
+            if let Some(Ok(p)) = r.loc {
+                ctx.ways.set_point(way.id(), p);
+            }
+            ctx.ways.add_nodes(&mut batch, way.id(), &refs);
         }
-        let val = rdf::way(way.id(), way.tags(), geom::is_closed(&way), written, &info);
+        r.tally(&ctx.opts, &mut stats);
         stats.added_ways += 1;
-        out.push(statement(Element::Way, way.id(), &info, val));
+        out.push(statement(Element::Way, way.id(), &info, r.text));
     }
+    ctx.ways.commit(&mut batch);
 
     for rel in block.relations() {
         let info: ElementInfo = rel.info().into();
@@ -252,17 +296,17 @@ fn convert_block<R: osmflow::nodes::NodeReader>(
             stats.deleted_rels += 1;
             continue;
         }
-        let loc = if ctx.opts.add_rel_loc {
-            geom::relation_loc(rel.members(), locator, ctx.way_points)
-        } else {
-            None
-        };
-        if loc.is_some() {
-            stats.rel_locs += 1;
-        }
-        let val = rdf::relation(rel.tags(), rel.members(), loc, &info);
+        let r = render::relation(
+            rel.id(),
+            rel.tags(),
+            rel.members(),
+            &lookup,
+            &ctx.opts,
+            &info,
+        );
+        r.tally(&ctx.opts, &mut stats);
         stats.added_rels += 1;
-        out.push(statement(Element::Relation, rel.id(), &info, val));
+        out.push(statement(Element::Relation, rel.id(), &info, r.text));
     }
 
     ctx.stats.lock().unwrap().combine(&stats);
@@ -305,6 +349,7 @@ pub fn parse(args: Args) -> anyhow::Result<Stats> {
         max_file_size,
         node_store,
         node_cache,
+        skip_geometry,
         skip_way_geo,
         add_rel_loc,
     } = args.cmd;
@@ -312,6 +357,7 @@ pub fn parse(args: Args) -> anyhow::Result<Stats> {
     let opts = ConvertOptions {
         way_geo: !skip_way_geo,
         add_rel_loc,
+        geometry: !skip_geometry,
     };
     let mut reader = PbfReader::open(&input_file)
         .with_context(|| format!("opening {}", input_file.display()))?;

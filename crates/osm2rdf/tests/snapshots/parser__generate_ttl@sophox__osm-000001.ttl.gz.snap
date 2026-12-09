@@ -44,21 +44,27 @@ osmway:10
 osmt:highway "residential";
 osmm:isClosed "false"^^xsd:boolean;
 osmm:loc "Point(20.5 10.0)"^^geo:wktLiteral;
+geo:hasGeometry <https://www.openstreetmap.org/geom/way/10>;
 osmm:type "w";
 osmm:version "1"^^xsd:integer;
 osmm:user "alice";
 osmm:timestamp "2020-02-03T04:05:06Z"^^xsd:dateTime;
 osmm:changeset "100"^^xsd:integer.
+<https://www.openstreetmap.org/geom/way/10>
+geo:asWKT "LINESTRING(20 10,20.5 10,20.5 10.5)"^^geo:wktLiteral.
 
 osmway:11
 osmt:building "yes";
 osmm:isClosed "true"^^xsd:boolean;
 osmm:loc "Point(20.5 10.0)"^^geo:wktLiteral;
+geo:hasGeometry <https://www.openstreetmap.org/geom/way/11>;
 osmm:type "w";
 osmm:version "1"^^xsd:integer;
 osmm:user "alice";
 osmm:timestamp "2020-02-03T04:05:06Z"^^xsd:dateTime;
 osmm:changeset "100"^^xsd:integer.
+<https://www.openstreetmap.org/geom/way/11>
+geo:asWKT "POLYGON((20 10,20.5 10,20.5 10.5,20 10.5,20 10))"^^geo:wktLiteral.
 
 osmway:12
 osmt:highway "path";
@@ -78,11 +84,14 @@ osmway:11 "outer";
 osmm:has osmnode:5;
 osmnode:5 "";
 osmm:loc "Point(85.85465 -11.9344)"^^geo:wktLiteral;
+geo:hasGeometry <https://www.openstreetmap.org/geom/relation/20>;
 osmm:type "r";
 osmm:version "1"^^xsd:integer;
 osmm:user "alice";
 osmm:timestamp "2020-02-03T04:05:06Z"^^xsd:dateTime;
 osmm:changeset "100"^^xsd:integer.
+<https://www.openstreetmap.org/geom/relation/20>
+geo:asWKT "POLYGON((20 10.5,20 10,20.5 10,20.5 10.5,20 10.5))"^^geo:wktLiteral.
 
 osmrel:21
 osmt:type "route_master";
@@ -90,11 +99,14 @@ osmm:has osmrel:20;
 osmrel:20 "route";
 osmm:has osmway:10;
 osmway:10 "";
+geo:hasGeometry <https://www.openstreetmap.org/geom/relation/21>;
 osmm:type "r";
 osmm:version "1"^^xsd:integer;
 osmm:user "alice";
 osmm:timestamp "2020-02-03T04:05:06Z"^^xsd:dateTime;
 osmm:changeset "100"^^xsd:integer.
+<https://www.openstreetmap.org/geom/relation/21>
+geo:asWKT "GEOMETRYCOLLECTION(LINESTRING(20 10,20.5 10,20.5 10.5))"^^geo:wktLiteral.
 
 osmrel:22
 osmt:type "site";

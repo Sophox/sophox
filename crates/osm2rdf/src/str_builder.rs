@@ -150,6 +150,22 @@ impl StringBuf {
         }
     }
 
+    /// Adds the statement that the object has a geometry, to the object's own statements, before they are finished.
+    pub fn add_has_geometry(&mut self, element: Element, id: i64) {
+        self.add_value("geo:hasGeometry", XsdGeometryIri(element, id));
+    }
+
+    /// Adds the statement of the geometry node after the object's finished statements: a subject on its own line, and
+    /// the WKT, which has no newline or quote.
+    pub fn add_geometry_node(&mut self, element: Element, id: i64, wkt: &str) {
+        writeln!(
+            self,
+            "{}\ngeo:asWKT \"{wkt}\"^^geo:wktLiteral.",
+            XsdGeometryIri(element, id)
+        )
+        .unwrap();
+    }
+
     /// Adds `osmm:type` and the metadata, as the Python importer's `finalize_object` does, and ends the statement.
     pub fn finalize(mut self, element: Element, info: &ElementInfo) -> StringBuf {
         self.add_value("osmm:type", XsdElement(element));
@@ -223,6 +239,21 @@ impl Display for XsdPoint {
             lon = py_float(self.lon),
             lat = py_float(self.lat),
         )
+    }
+}
+
+/// The IRI of the geometry node of a way or relation, as a full IRI, since the `/` of `osmgeom:way/123` would have to
+/// be escaped in a prefixed name.
+pub struct XsdGeometryIri(pub Element, pub i64);
+impl XsdValue for XsdGeometryIri {}
+impl Display for XsdGeometryIri {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let kind = match self.0 {
+            Element::Node => "node",
+            Element::Way => "way",
+            Element::Relation => "relation",
+        };
+        write!(f, "<https://www.openstreetmap.org/geom/{kind}/{}>", self.1)
     }
 }
 

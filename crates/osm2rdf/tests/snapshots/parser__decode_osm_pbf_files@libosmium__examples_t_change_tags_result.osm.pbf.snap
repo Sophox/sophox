@@ -13,11 +13,14 @@ input_file: tests/fixtures/libosmium/examples_t_change_tags_result.osm.pbf
             osmt:name "Example Forest";
             osmm:isClosed "false"^^xsd:boolean;
             osmm:loc "Point(7.11 1.04)"^^geo:wktLiteral;
+            geo:hasGeometry <https://www.openstreetmap.org/geom/way/20>;
             osmm:type "w";
             osmm:version "1"^^xsd:integer;
             osmm:user "test";
             osmm:timestamp "2014-01-01T00:00:00Z"^^xsd:dateTime;
             osmm:changeset "1"^^xsd:integer.
+            <https://www.openstreetmap.org/geom/way/20>
+            geo:asWKT "LINESTRING(7.11 1.01,7.11 1.04,7.14 1.04)"^^geo:wktLiteral.
         "}#",
     },
     Statement {

@@ -26,11 +26,14 @@ input_file: tests/fixtures/libosmium/t_relations_missing_members.osm.pbf
             osmt:public_transport "platform";
             osmm:isClosed "false"^^xsd:boolean;
             osmm:loc "Point(1.0 1.0)"^^geo:wktLiteral;
+            geo:hasGeometry <https://www.openstreetmap.org/geom/way/20>;
             osmm:type "w";
             osmm:version "1"^^xsd:integer;
             osmm:user "test";
             osmm:timestamp "2014-01-01T00:00:00Z"^^xsd:dateTime;
             osmm:changeset "1"^^xsd:integer.
+            <https://www.openstreetmap.org/geom/way/20>
+            geo:asWKT "LINESTRING(1 1,1.1 1)"^^geo:wktLiteral.
         "}#",
     },
     Statement {
@@ -41,11 +44,14 @@ input_file: tests/fixtures/libosmium/t_relations_missing_members.osm.pbf
             osmt:public_transport "platform";
             osmm:isClosed "false"^^xsd:boolean;
             osmm:loc "Point(1.3 1.0)"^^geo:wktLiteral;
+            geo:hasGeometry <https://www.openstreetmap.org/geom/way/21>;
             osmm:type "w";
             osmm:version "1"^^xsd:integer;
             osmm:user "test";
             osmm:timestamp "2014-01-01T00:00:00Z"^^xsd:dateTime;
             osmm:changeset "1"^^xsd:integer.
+            <https://www.openstreetmap.org/geom/way/21>
+            geo:asWKT "LINESTRING(1.3 1,1.2 1)"^^geo:wktLiteral.
         "}#",
     },
     Statement {
@@ -71,11 +77,14 @@ input_file: tests/fixtures/libosmium/t_relations_missing_members.osm.pbf
             osmrel:33 "building";
             osmm:has osmway:22;
             osmway:22 "platform";
+            geo:hasGeometry <https://www.openstreetmap.org/geom/relation/31>;
             osmm:type "r";
             osmm:version "1"^^xsd:integer;
             osmm:user "test";
             osmm:timestamp "2014-01-01T00:00:00Z"^^xsd:dateTime;
             osmm:changeset "1"^^xsd:integer.
+            <https://www.openstreetmap.org/geom/relation/31>
+            geo:asWKT "GEOMETRYCOLLECTION(LINESTRING(1 1,1.1 1),LINESTRING(1.3 1,1.2 1),POINT(1.4 1))"^^geo:wktLiteral.
         "}#",
     },
     Statement {

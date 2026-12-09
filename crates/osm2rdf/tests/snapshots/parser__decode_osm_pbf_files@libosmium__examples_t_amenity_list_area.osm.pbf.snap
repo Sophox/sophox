@@ -15,11 +15,14 @@ input_file: tests/fixtures/libosmium/examples_t_amenity_list_area.osm.pbf
             osmt:name "Seamen's Club";
             osmm:isClosed "true"^^xsd:boolean;
             osmm:loc "Point(8.5837933 53.5602544)"^^geo:wktLiteral;
+            geo:hasGeometry <https://www.openstreetmap.org/geom/way/274425514>;
             osmm:type "w";
             osmm:version "4"^^xsd:integer;
             osmm:user "Lutalica_1974";
             osmm:timestamp "2016-08-17T19:16:40Z"^^xsd:dateTime;
             osmm:changeset "41519398"^^xsd:integer.
+            <https://www.openstreetmap.org/geom/way/274425514>
+            geo:asWKT "POLYGON((8.5840408 53.5601034,8.5837753 53.5601127,8.5837933 53.5602544,8.5840476 53.5602464,8.5840408 53.5601034))"^^geo:wktLiteral.
         "}#",
     },
 ]

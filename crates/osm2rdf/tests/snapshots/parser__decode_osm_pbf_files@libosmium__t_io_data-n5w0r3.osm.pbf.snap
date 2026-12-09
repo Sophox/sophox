@@ -13,11 +13,14 @@ input_file: tests/fixtures/libosmium/t_io_data-n5w0r3.osm.pbf
             osmm:has osmnode:10;
             osmnode:10 "none";
             osmm:loc "Point(1.0 1.0)"^^geo:wktLiteral;
+            geo:hasGeometry <https://www.openstreetmap.org/geom/relation/30>;
             osmm:type "r";
             osmm:version "1"^^xsd:integer;
             osmm:user "test";
             osmm:timestamp "2014-01-01T00:00:00Z"^^xsd:dateTime;
             osmm:changeset "1"^^xsd:integer.
+            <https://www.openstreetmap.org/geom/relation/30>
+            geo:asWKT "GEOMETRYCOLLECTION(POINT(1 1))"^^geo:wktLiteral.
         "}#",
     },
     Statement {
@@ -33,11 +36,14 @@ input_file: tests/fixtures/libosmium/t_io_data-n5w0r3.osm.pbf
             osmm:has osmway:22;
             osmway:22 "to";
             osmm:loc "Point(1.1 1.0)"^^geo:wktLiteral;
+            geo:hasGeometry <https://www.openstreetmap.org/geom/relation/31>;
             osmm:type "r";
             osmm:version "1"^^xsd:integer;
             osmm:user "test";
             osmm:timestamp "2014-01-01T00:00:00Z"^^xsd:dateTime;
             osmm:changeset "1"^^xsd:integer.
+            <https://www.openstreetmap.org/geom/relation/31>
+            geo:asWKT "GEOMETRYCOLLECTION(POINT(1.1 1))"^^geo:wktLiteral.
         "}#",
     },
     Statement {

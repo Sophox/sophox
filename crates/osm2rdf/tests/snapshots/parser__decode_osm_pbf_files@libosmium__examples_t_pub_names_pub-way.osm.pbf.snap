@@ -14,11 +14,14 @@ input_file: tests/fixtures/libosmium/examples_t_pub_names_pub-way.osm.pbf
             osmt:building "yes";
             osmm:isClosed "true"^^xsd:boolean;
             osmm:loc "Point(8.5729218 53.5656176)"^^geo:wktLiteral;
+            geo:hasGeometry <https://www.openstreetmap.org/geom/way/40948654>;
             osmm:type "w";
             osmm:version "2"^^xsd:integer;
             osmm:user "42429";
             osmm:timestamp "2009-09-17T09:27:41Z"^^xsd:dateTime;
             osmm:changeset "2509937"^^xsd:integer.
+            <https://www.openstreetmap.org/geom/way/40948654>
+            geo:asWKT "POLYGON((8.5727548 53.5657289,8.5730408 53.5657308,8.5730429 53.5656184,8.5729218 53.5656176,8.572924 53.5654994,8.5727591 53.5654983,8.5727548 53.5657289))"^^geo:wktLiteral.
         "}#",
     },
 ]
