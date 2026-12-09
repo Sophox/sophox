@@ -216,6 +216,57 @@ pub fn way<'t>(
     need_loc: bool,
     info: &ElementInfo,
 ) -> Rendered {
+    let is_closed = !refs.is_empty() && refs.first() == refs.last();
+    let area = opts.geometry && is_area_way(tags.clone());
+    let (loc, geometry) = way_parts(refs, area, lookup, opts, need_loc);
+    let (text, text_geometry) = rdf::way(
+        id,
+        tags,
+        is_closed,
+        written_loc(opts, loc),
+        geometry.as_ref().and_then(|g| g.as_ref().ok()),
+        opts.max_geometry_bytes,
+        info,
+    );
+    way_rendered(id, text, text_geometry, loc, geometry)
+}
+
+/// Only the statements of a way that depend on where its nodes are (`osmm:loc`, the link to its geometry, and the
+/// geometry node), for a way whose nodes moved and whose tags are not at hand. `area` is whether its tags make a closed
+/// way an area, which the state keeps: [`is_area_way`] tells it from the tags. They are the statements [`way`] makes
+/// of the same way, without the rest.
+pub fn way_geometry_part(
+    id: i64,
+    refs: &[i64],
+    area: bool,
+    lookup: &(impl Lookup + ?Sized),
+    opts: &Options,
+) -> Rendered {
+    let (loc, geometry) = way_parts(refs, area, lookup, opts, false);
+    let (text, text_geometry) = rdf::geometry_part(
+        Element::Way,
+        id,
+        written_loc(opts, loc),
+        geometry.as_ref().and_then(|g| g.as_ref().ok()),
+        opts.max_geometry_bytes,
+    );
+    way_rendered(id, text, text_geometry, loc, geometry)
+}
+
+/// A way's point, or why it has none, if it was asked for.
+type WayLoc = Option<Result<LatLon, LocError>>;
+
+/// A way's geometry, if it was asked for.
+type WayGeometry = Option<Result<Geometry<f64>, GeomError>>;
+
+/// The point of a way and its geometry, which every way's statements are made from.
+fn way_parts(
+    refs: &[i64],
+    area: bool,
+    lookup: &(impl Lookup + ?Sized),
+    opts: &Options,
+    need_loc: bool,
+) -> (WayLoc, WayGeometry) {
     let want_loc = opts.way_geo || need_loc;
     // The line is only made if something needs it
     let line = (want_loc || opts.geometry).then(|| line_string(lookup, refs));
@@ -229,28 +280,32 @@ pub fn way<'t>(
         None
     };
     let geometry = if opts.geometry {
-        line.map(|line| line.map(|line| way_geometry(line, tags.clone())))
+        line.map(|line| line.map(|line| way_shape(line, area)))
     } else {
         None
     };
-    let written = if opts.way_geo { loc } else { None };
-    let is_closed = !refs.is_empty() && refs.first() == refs.last();
-    let (text, text_geometry) = rdf::way(
-        id,
-        tags,
-        is_closed,
-        written,
-        geometry.as_ref().and_then(|g| g.as_ref().ok()),
-        opts.max_geometry_bytes,
-        info,
-    );
+    (loc, geometry)
+}
+
+/// The point of a way as written: `loc` is also made for relations that need it, without being written.
+fn written_loc(opts: &Options, loc: WayLoc) -> WayLoc {
+    if opts.way_geo { loc } else { None }
+}
+
+fn way_rendered(
+    id: i64,
+    text: StringBuf,
+    text_geometry: rdf::GeometryText,
+    loc: WayLoc,
+    geometry: WayGeometry,
+) -> Rendered {
     let (geometry, geometry_bytes) = outcome(geometry.map(|g| g.map(|_| false)), text_geometry);
     Rendered {
         element: Element::Way,
         id,
         text,
         loc,
-        geometry: geometry.map(|g| g.map(|_| ())),
+        geometry,
         geometry_bytes,
         geometry_partial: false,
     }
@@ -266,15 +321,8 @@ pub fn relation<'t, 'm>(
     info: &ElementInfo,
 ) -> Rendered {
     let members: Vec<Member> = members.into_iter().collect();
-    let loc = if opts.add_rel_loc {
-        relation_loc(members.iter().copied(), lookup)
-    } else {
-        None
-    };
-    let geometry = opts
-        .geometry
-        .then(|| relation_geometry(tags.clone(), &members, lookup))
-        .flatten();
+    let area = opts.geometry && is_area_relation(tags.clone());
+    let (loc, geometry) = relation_parts(&members, area, lookup, opts);
     let (text, text_geometry) = rdf::relation(
         id,
         tags,
@@ -287,6 +335,61 @@ pub fn relation<'t, 'm>(
         opts.max_geometry_bytes,
         info,
     );
+    relation_rendered(id, text, text_geometry, loc, geometry)
+}
+
+/// Only the statements of a relation that depend on where its members are (`osmm:loc`, the link to its geometry, and
+/// the geometry node), for a relation whose members moved and whose tags are not at hand. `area` is whether it is a
+/// `multipolygon` or `boundary`, which the state keeps: [`is_area_relation`] tells it from the tags. They are the
+/// statements [`relation`] makes of the same relation, without the rest.
+pub fn relation_geometry_part<'m>(
+    id: i64,
+    members: impl IntoIterator<Item = Member<'m>>,
+    area: bool,
+    lookup: &(impl Lookup + ?Sized),
+    opts: &Options,
+) -> Rendered {
+    let members: Vec<Member> = members.into_iter().collect();
+    let (loc, geometry) = relation_parts(&members, area, lookup, opts);
+    let (text, text_geometry) = rdf::geometry_part(
+        Element::Relation,
+        id,
+        loc.map(Ok),
+        geometry
+            .as_ref()
+            .and_then(|g| g.as_ref().ok())
+            .map(|(g, _)| g),
+        opts.max_geometry_bytes,
+    );
+    relation_rendered(id, text, text_geometry, loc, geometry)
+}
+
+/// The point of a relation and its geometry, which every relation's statements are made from.
+fn relation_parts(
+    members: &[Member<'_>],
+    area: bool,
+    lookup: &(impl Lookup + ?Sized),
+    opts: &Options,
+) -> (Option<LatLon>, Option<RelationGeometry>) {
+    let loc = if opts.add_rel_loc {
+        relation_loc(members.iter().copied(), lookup)
+    } else {
+        None
+    };
+    let geometry = opts
+        .geometry
+        .then(|| relation_geometry(area, members, lookup))
+        .flatten();
+    (loc, geometry)
+}
+
+fn relation_rendered(
+    id: i64,
+    text: StringBuf,
+    text_geometry: rdf::GeometryText,
+    loc: Option<LatLon>,
+    geometry: Option<RelationGeometry>,
+) -> Rendered {
     let partial = matches!(geometry, Some(Ok((_, true))));
     let (geometry, geometry_bytes) = outcome(
         geometry.map(|g| g.map(|(_, partial)| partial)),
@@ -346,12 +449,20 @@ pub fn line_string(
     Ok(LineString::new(coords))
 }
 
-/// A closed line of four nodes or more is an area if the tags say so, as osmflow's default [`AreaRules`] do.
-fn way_geometry<'t>(
-    line: LineString<f64>,
-    tags: impl Iterator<Item = (&'t str, &'t str)>,
-) -> Geometry<f64> {
-    if line.0.len() >= 4 && line.is_closed() && AREA_RULES.is_area(tags) {
+/// Whether the tags of a way make it an area when it is closed, by osmflow's default [`AreaRules`], which the state of
+/// an updater uses as well.
+pub fn is_area_way<'t>(tags: impl Iterator<Item = (&'t str, &'t str)>) -> bool {
+    AREA_RULES.is_area(tags)
+}
+
+/// Whether a relation is a `multipolygon` or `boundary`, which have an area for a geometry.
+pub fn is_area_relation<'t>(mut tags: impl Iterator<Item = (&'t str, &'t str)>) -> bool {
+    tags.any(|(k, v)| k == "type" && matches!(v, "multipolygon" | "boundary"))
+}
+
+/// A closed line of four nodes or more is a polygon if it is an `area`, else a line.
+fn way_shape(line: LineString<f64>, area: bool) -> Geometry<f64> {
+    if area && line.0.len() >= 4 && line.is_closed() {
         Polygon::new(line, Vec::new()).into()
     } else {
         line.into()
@@ -373,16 +484,18 @@ fn is_ring_role(role: &str) -> bool {
     matches!(role, "outer" | "inner" | "")
 }
 
-/// The geometry of a relation, if it can have one: for `multipolygon` and `boundary`, the area made of its ways; for the
-/// others, a collection of the points and lines of the members that are known, without relation members. The flag is
-/// whether the collection lost members that are not known.
-fn relation_geometry<'t>(
-    mut tags: impl Iterator<Item = (&'t str, &'t str)>,
+/// A relation's geometry, and whether it lost members that are not known.
+type RelationGeometry = Result<(Geometry<f64>, bool), GeomError>;
+
+/// The geometry of a relation, if it can have one: for an `area` (`multipolygon` and `boundary`), the area made of its
+/// ways; for the others, a collection of the points and lines of the members that are known, without relation members.
+/// The flag is whether the collection lost members that are not known.
+fn relation_geometry(
+    area: bool,
     members: &[Member<'_>],
     lookup: &(impl Lookup + ?Sized),
-) -> Option<Result<(Geometry<f64>, bool), GeomError>> {
-    let is_area = tags.any(|(k, v)| k == "type" && matches!(v, "multipolygon" | "boundary"));
-    if is_area {
+) -> Option<RelationGeometry> {
+    if area {
         return Some(multi_polygon(members, lookup).map(|g| (g, false)));
     }
 
@@ -980,5 +1093,72 @@ mod tests {
         assert_eq!(l.way_point(105), None);
         assert_eq!(l.way_point(404), None);
         assert_eq!(l.way_point(106), None);
+    }
+
+    /// The statements that depend on geometry, from a rendering's text: the lines of those predicates, and the geometry
+    /// node, with each line's `;` or `.` removed.
+    fn geometry_lines(text: &str) -> Vec<&str> {
+        let mut lines = text.lines().skip_while(|l| l.is_empty());
+        let mut found = Vec::new();
+        let mut in_node = false;
+        for line in &mut lines {
+            let predicate = line.split(' ').next().unwrap();
+            in_node |= line.starts_with("<https://www.openstreetmap.org/geom/");
+            if in_node || rdf::GEOMETRY_PREDICATES.contains(&predicate) {
+                found.push(line.trim_end_matches([';', '.']));
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn a_geometry_part_is_what_the_full_rendering_has_of_it() {
+        let tags = [("building", "yes")];
+        let lookup = lookup();
+        let way_refs = [1, 2, 3, 4, 1];
+        let full = way(
+            7,
+            tags.iter().copied(),
+            &way_refs,
+            &lookup,
+            &OPTS,
+            false,
+            &INFO,
+        );
+        let area = is_area_way(tags.iter().copied());
+        let part = way_geometry_part(7, &way_refs, area, &lookup, &OPTS);
+        assert!(area && full.text.buf.contains("POLYGON"));
+        assert_eq!(geometry_lines(&part.text), geometry_lines(&full.text));
+        assert_eq!(part.geometry, full.geometry);
+        assert!(!part.text.contains("osmt:"));
+        // a way with a node that is missing has the reason, and no geometry
+        let missing = way(
+            7,
+            tags.iter().copied(),
+            &[1, 2, 99, 1],
+            &lookup,
+            &OPTS,
+            false,
+            &INFO,
+        );
+        let part = way_geometry_part(7, &[1, 2, 99, 1], area, &lookup, &OPTS);
+        assert!(part.text.contains("osmm:loc:error"));
+        assert_eq!(geometry_lines(&part.text), geometry_lines(&missing.text));
+
+        let tags = [("type", "multipolygon")];
+        let members = || {
+            [(100, "outer"), (101, "inner")].map(|(id, role)| Member {
+                kind: MemberType::Way,
+                id,
+                role,
+            })
+        };
+        let full = relation(9, tags.iter().copied(), members(), &lookup, &OPTS, &INFO);
+        let area = is_area_relation(tags.iter().copied());
+        let part = relation_geometry_part(9, members(), area, &lookup, &OPTS);
+        assert!(area && full.text.buf.contains("POLYGON"));
+        assert_eq!(geometry_lines(&part.text), geometry_lines(&full.text));
+        assert_eq!(part.loc, full.loc);
+        assert!(part.text.ends_with(".\n") && !part.text.contains("osmm:has"));
     }
 }

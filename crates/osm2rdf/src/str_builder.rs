@@ -178,9 +178,16 @@ impl StringBuf {
         self.add_value("osmm:user", XsdStr(info.user));
         self.add_value("osmm:timestamp", XsdDateTime(info.milli_timestamp));
         self.add_value("osmm:changeset", XsdInteger(info.changeset));
-        self.pop(); // remove trailing "\n"
-        self.pop(); // remove trailing ";"
-        self.push_str(".\n");
+        self.end_statement()
+    }
+
+    /// Ends the object's statements: the last `;` becomes a `.`. Nothing is added to an empty buffer.
+    pub fn end_statement(mut self) -> StringBuf {
+        if !self.is_empty() {
+            self.pop(); // remove trailing "\n"
+            self.pop(); // remove trailing ";"
+            self.push_str(".\n");
+        }
         self
     }
 }

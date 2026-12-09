@@ -128,6 +128,41 @@ pub fn way<'t>(
     let mut value = StringBuf::default();
     value.add_tags(tags);
     value.add_value("osmm:isClosed", XsdBoolean(is_closed));
+    add_loc(&mut value, id, loc);
+    finish(value, Element::Way, id, geometry, max_geometry, |v| {
+        v.finalize(Element::Way, info)
+    })
+}
+
+/// The predicates of the statements of an object that depend on where its nodes are, which [`geometry_part`] makes. The
+/// link to the geometry node is one of them, and the geometry node's own `geo:asWKT` is not: it has a subject of its own.
+pub const GEOMETRY_PREDICATES: [&str; 3] = ["osmm:loc", "osmm:loc:error", "geo:hasGeometry"];
+
+/// Only the statements of a way or relation that depend on where its nodes are: its `osmm:loc` (for a way, or why it
+/// has none), the link to its geometry, and the geometry node. An update that moved the nodes replaces just these,
+/// as the object's tags and members did not change. They are the same as in [`way`] and [`relation`], without the
+/// rest; the text is empty if there is nothing to say.
+pub fn geometry_part(
+    element: Element,
+    id: i64,
+    loc: Option<Result<LatLon, LocError>>,
+    geometry: Option<&Geometry<f64>>,
+    max_geometry: usize,
+) -> (StringBuf, GeometryText) {
+    let mut value = StringBuf::default();
+    add_loc(&mut value, id, loc);
+    finish(
+        value,
+        element,
+        id,
+        geometry,
+        max_geometry,
+        StringBuf::end_statement,
+    )
+}
+
+/// Adds the point of a way or relation, or why a way has none.
+fn add_loc(value: &mut StringBuf, id: i64, loc: Option<Result<LatLon, LocError>>) {
     match loc {
         Some(Ok(p)) => value.add_value(
             "osmm:loc",
@@ -139,35 +174,29 @@ pub fn way<'t>(
         Some(Err(e)) => value.add_value("osmm:loc:error", XsdStr(&e.message(id))),
         None => {}
     }
-    finish(value, Element::Way, id, geometry, max_geometry, info)
 }
 
-/// Ends the object's statements, with the link to its geometry in them if there is one, and then the geometry's.
+/// Ends the object's statements with `end`, with the link to its geometry in them if there is one, and then the
+/// geometry's, unless it is over `max_geometry` bytes.
 fn finish(
     mut value: StringBuf,
     element: Element,
     id: i64,
     geometry: Option<&Geometry<f64>>,
     max_geometry: usize,
-    info: &ElementInfo,
+    end: impl FnOnce(StringBuf) -> StringBuf,
 ) -> (StringBuf, GeometryText) {
-    let link_at = value.len();
-    if geometry.is_some() {
-        value.add_has_geometry(element, id);
-    }
-    let link_len = value.len() - link_at;
-    let mut value = value.finalize(element, info);
     let Some(geometry) = geometry else {
-        return (value, GeometryText::Absent);
+        return (end(value), GeometryText::Absent);
     };
-    let node_at = value.len();
-    let len = value.add_geometry_node(element, id, geometry);
+    let mut node = StringBuf::default();
+    let len = node.add_geometry_node(element, id, geometry);
     if len > max_geometry {
-        // Too large: take back the node and the link to it
-        value.truncate(node_at);
-        value.buf.replace_range(link_at..link_at + link_len, "");
-        return (value, GeometryText::TooLarge(len));
+        return (end(value), GeometryText::TooLarge(len));
     }
+    value.add_has_geometry(element, id);
+    let mut value = end(value);
+    value.push_str(&node);
     (value, GeometryText::Written(len))
 }
 
@@ -195,16 +224,10 @@ pub fn relation<'t, 'm>(
         value.add_value("osmm:has", XsdRelMember(&member));
         value.add_value(XsdRelMember(&member), XsdStr(member.role));
     }
-    if let Some(p) = loc {
-        value.add_value(
-            "osmm:loc",
-            XsdPoint {
-                lat: p.lat,
-                lon: p.lon,
-            },
-        );
-    }
-    finish(value, Element::Relation, id, geometry, max_geometry, info)
+    add_loc(&mut value, id, loc.map(Ok));
+    finish(value, Element::Relation, id, geometry, max_geometry, |v| {
+        v.finalize(Element::Relation, info)
+    })
 }
 
 #[cfg(test)]
@@ -419,5 +442,19 @@ mod tests {
         assert!(n.buf.ends_with(
             "osmm:version \"0\"^^xsd:integer;\nosmm:user \"\";\nosmm:timestamp \"1970-01-01T00:00:00Z\"^^xsd:dateTime;\nosmm:changeset \"0\"^^xsd:integer.\n"
         ));
+    }
+
+    #[test]
+    fn a_geometry_part_has_only_the_geometry_predicates() {
+        let line: Geometry<f64> = LineString::from(vec![(0.0, 0.0), (1.0, 1.0)]).into();
+        let loc = Some(Err(LocError::TooFewPoints));
+        let (part, _) = geometry_part(Element::Way, 7, loc, Some(&line), usize::MAX);
+        let statements = part.buf.lines().take_while(|l| !l.starts_with('<'));
+        let predicates: Vec<_> = statements.map(|l| l.split(' ').next().unwrap()).collect();
+        assert_eq!(predicates, GEOMETRY_PREDICATES[1..]);
+        assert!(part.buf.ends_with("^^geo:wktLiteral.\n"));
+        // nothing to say: no statements
+        let (none, _) = geometry_part(Element::Relation, 9, None, None, usize::MAX);
+        assert!(none.is_empty());
     }
 }
