@@ -131,7 +131,7 @@ To do:
 - **Crash safety:** the sequence number is stored with the local state, and updates are idempotent, so after a crash the updater re-applies the last batch.
 - **Rebuilds:** schedule `rebuild-index` weekly to start. Measure query slowdown from delta triples to tune the interval.
   - QLever reports about 20 minutes per 10 B triples on fast NVMe.
-  - A rebuild needs room for a second copy of the index and restarts the server. The proxy returns 503 with `Retry-After` while QLever is down.
+  - A rebuild needs room for a second copy of the index. The pinned QLever swaps the new index in without a restart, so there is no downtime (verified; see `docs/planet-import.md`). `scripts/rebuild-index.sh` and `docker/systemd/` run it weekly.
 - **Retired by this:** `updateRelLoc.py`. Relation locations come from the local state now, not from SPARQL queries.
 
 ## Phase C: GUI, Map Editor first
