@@ -43,14 +43,15 @@ pub fn file_header() -> String {
 }
 
 /// The statement ending a file, with the latest modification time seen so far, or `None` for a time not after the year
-/// 2000, such as the epoch, which means that no object had one. Like the Python importer, it has no trailing newline.
+/// 2000, such as the epoch, which means that no object had one. Unlike the Python importer's, it ends with a newline, so
+/// that files can be concatenated.
 pub fn date_modified_trailer(milli_timestamp: i64) -> Option<String> {
     // 2001-01-01T00:00:00Z
     if milli_timestamp < 978_307_200_000 {
         return None;
     }
     Some(format!(
-        "\nosmroot: schema:dateModified {} .",
+        "\nosmroot: schema:dateModified {} .\n",
         XsdDateTime(milli_timestamp)
     ))
 }
@@ -207,7 +208,7 @@ mod tests {
     fn trailer_needs_a_time_after_2000() {
         assert_eq!(
             date_modified_trailer(1_388_534_400_000).unwrap(),
-            "\nosmroot: schema:dateModified \"2014-01-01T00:00:00Z\"^^xsd:dateTime ."
+            "\nosmroot: schema:dateModified \"2014-01-01T00:00:00Z\"^^xsd:dateTime .\n"
         );
         assert_eq!(date_modified_trailer(0), None);
         // the last second of 2000

@@ -217,17 +217,17 @@ mod tests {
         assert!(first.starts_with(&rdf::file_header()));
         assert!(first.contains("\nosmnode:1\nosmt:a \"b\";\n"));
         assert!(!first.contains("osmnode:2"));
-        // the latest time so far, with no newline after it
+        // the latest time so far, and a newline after it
         assert!(
             first.ends_with(
-                "\nosmroot: schema:dateModified \"2014-01-01T00:00:00Z\"^^xsd:dateTime ."
+                "\nosmroot: schema:dateModified \"2014-01-01T00:00:00Z\"^^xsd:dateTime .\n"
             )
         );
         let second = read(&dir.path().join("osm-000002.ttl.gz"));
-        assert!(second.contains("osmnode:2") && second.ends_with("T00:01:40Z\"^^xsd:dateTime ."));
+        assert!(second.contains("osmnode:2") && second.ends_with("T00:01:40Z\"^^xsd:dateTime .\n"));
         // the third has only an old statement, and the file keeps the latest time of the files before
         let third = read(&dir.path().join("osm-000003.ttl.gz"));
-        assert!(third.contains("osmnode:3") && third.ends_with("T00:01:40Z\"^^xsd:dateTime ."));
+        assert!(third.contains("osmnode:3") && third.ends_with("T00:01:40Z\"^^xsd:dateTime .\n"));
     }
 
     #[test]

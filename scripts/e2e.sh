@@ -37,7 +37,7 @@ fi
 
 echo "== Indexing"
 docker run --rm -u "$(id -u):$(id -g)" -v "$WORK:/data" -w /data "$QLEVER_IMAGE" -c \
-  "{ zcat ttl/*.ttl.gz; echo; zcat ttl2/*.ttl.gz | grep -v '^@prefix'; } | qlever-index -i index/sophox -F ttl -f - -p true --vocabulary-type on-disk-compressed-geo-split \
+  "{ zcat ttl/*.ttl.gz; zcat ttl2/*.ttl.gz | grep -v '^@prefix'; } | qlever-index -i index/sophox -F ttl -f - -p true --vocabulary-type on-disk-compressed-geo-split \
    > index/build.log 2>&1 || { tail -30 index/build.log; exit 1; }"
 
 echo "== Starting QLever and sparql-proxy"
