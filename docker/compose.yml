@@ -1,0 +1,208 @@
+# The Sophox server stack on QLever. The old dc-*.yml files are for the Blazegraph stack and are retired after the cut-over.
+#
+# Start (and rebuild whatever changed) with the QLever pin and the settings:
+#   docker compose --env-file docker/qlever.env --env-file docker/.env -f docker/compose.yml up -d --build
+# Add `--profile updater` to also run the minutely updater, once the index and the updater state exist.
+# See docs/planet-import.md. Copy docker/.env.example to docker/.env first.
+name: sophox
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "3" }
+
+x-hardening: &hardening
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+
+services:
+  traefik:
+    # TLS (Let's Encrypt) and routing. Routes are in traefik/dynamic.yml, so Traefik needs no Docker socket.
+    # There is no dashboard or API; the only extra endpoint is /ping on a port that is not published.
+    image: traefik:v3.8.1 # TODO pin the digest on the server: docker buildx imagetools inspect traefik:v3.8.1
+    restart: unless-stopped
+    <<: *hardening
+    cap_add: [NET_BIND_SERVICE]
+    read_only: true
+    command:
+      - --entrypoints.http.address=:80
+      - --entrypoints.http.http.redirections.entrypoint.to=https
+      - --entrypoints.http.http.redirections.entrypoint.scheme=https
+      - --entrypoints.https.address=:443
+      - --entrypoints.https.http.tls.certresolver=le
+      - --entrypoints.traefik.address=:8082
+      - --ping=true
+      - --ping.entrypoint=traefik
+      - --certificatesresolvers.le.acme.email=${ACME_EMAIL:?set ACME_EMAIL in docker/.env}
+      - --certificatesresolvers.le.acme.storage=/acme/acme.json
+      - --certificatesresolvers.le.acme.tlschallenge=true
+      - --certificatesresolvers.le.acme.caserver=${ACME_CA_SERVER:-https://acme-v02.api.letsencrypt.org/directory}
+      - --providers.file.filename=/etc/traefik/dynamic.yml
+      - --global.aliasheadersstrategy=delete
+      - --global.checknewversion=false
+      - --global.sendanonymoususage=false
+      - --log.level=INFO
+      - --accesslog=true
+    environment:
+      SOPHOX_HOST: ${SOPHOX_HOST:?set SOPHOX_HOST in docker/.env}
+    ports:
+      - "${TRAEFIK_BIND:-0.0.0.0}:${TRAEFIK_HTTP_PORT:-80}:80"
+      - "${TRAEFIK_BIND:-0.0.0.0}:${TRAEFIK_HTTPS_PORT:-443}:443"
+    volumes:
+      - ./traefik/dynamic.yml:/etc/traefik/dynamic.yml:ro
+      - traefik-acme:/acme
+    networks: [frontend]
+    healthcheck:
+      test: ["CMD", "traefik", "healthcheck", "--ping", "--ping.entrypoint=traefik", "--entrypoints.traefik.address=:8082"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    depends_on:
+      sparql-proxy: { condition: service_started }
+      gui: { condition: service_started }
+    logging: *logging
+
+  qlever:
+    # The only holder of the data. Not published; reachable as http://qlever:7001/ from the `backend` network only.
+    # The access token (QLEVER_ACCESS_TOKEN) gates updates and admin commands such as rebuild-index.
+    #
+    # Tuning for 24 CPUs, 125 GB RAM (every value can be overridden in docker/.env):
+    #  -m 40G   memory for queries including the cache. Leaves ~85 GB for the OS page cache, which is what makes index
+    #           scans fast, plus the server's own base footprint (vocabulary offsets, permutation block metadata) and
+    #           the updater's mmap'd state.
+    #  -c 20G   result cache, half of -m; -e 10G the largest single cached result. Larger results are recomputed.
+    #  -j 8     simultaneous queries: one third of the cores, since single queries use several threads (spatial joins
+    #           up to --spatial-join-max-num-threads). 8 parallel queries then fit in the 40G at ~5 GB each.
+    #  -s 120s  default query timeout; one stuck planet-wide scan cannot hold a slot for long. Clients may ask for less.
+    #  --service-allowed-iri-prefixes: federation only to Wikidata, so a public query cannot make the server fetch
+    #           arbitrary URLs (internal services, cloud metadata).
+    #  --rebuild-keep-previous-index-dirs none: a rebuild needs room for a second index; keeping the old one as well
+    #           would need a third.
+    image: ${QLEVER_IMAGE:?pass --env-file docker/qlever.env} # pinned by digest in docker/qlever.env
+    restart: unless-stopped
+    init: true
+    <<: *hardening
+    user: "${SOPHOX_UID:-1000}:${SOPHOX_GID:-1000}"
+    working_dir: /data
+    # The image's entrypoint runs `bash --login -c "<this>"`. `exec` makes qlever-server (PID 1's child under tini)
+    # receive SIGTERM directly.
+    command:
+      - -c
+      - >-
+        exec qlever-server -i sophox -p 7001 -a "$$QLEVER_ACCESS_TOKEN"
+        -j ${QLEVER_PARALLEL_QUERIES:-8}
+        -m ${QLEVER_MEMORY_FOR_QUERIES:-40G}
+        -c ${QLEVER_CACHE_MAX_SIZE:-20G}
+        -e ${QLEVER_CACHE_MAX_SIZE_SINGLE_ENTRY:-10G}
+        -s ${QLEVER_TIMEOUT:-120s}
+        --persist-updates
+        --rebuild-keep-previous-index-dirs ${QLEVER_KEEP_PREVIOUS_INDEX:-none}
+        --service-allowed-iri-prefixes https://query.wikidata.org/
+        --no-resource-usage-log
+    environment:
+      QLEVER_ACCESS_TOKEN: ${QLEVER_ACCESS_TOKEN:?set QLEVER_ACCESS_TOKEN in docker/.env}
+    volumes:
+      - ${SOPHOX_DATA:?set SOPHOX_DATA in docker/.env}/index:/data
+    ulimits:
+      nofile: { soft: 1048576, hard: 1048576 }
+    stop_grace_period: 60s
+    networks: [backend]
+    healthcheck:
+      # Not a query, so it answers even when all query slots are busy.
+      test: ["CMD", "curl", "-sf", "-m", "5", "-o", "/dev/null", "http://localhost:7001/?cmd=get-settings"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10m # loading a planet index takes a while
+    logging: *logging
+
+  sparql-proxy:
+    # The public /sparql endpoint: adds missing PREFIX lines, refuses updates and admin commands.
+    image: sophox/sparql-proxy:local
+    build:
+      context: ..
+      dockerfile: docker/rust.Dockerfile
+      target: sparql-proxy
+    restart: unless-stopped
+    init: true
+    <<: *hardening
+    read_only: true
+    environment:
+      QLEVER_URL: http://qlever:7001/
+      RUST_LOG: info
+    networks: [frontend, backend]
+    healthcheck:
+      # The runtime image has no curl or wget; bash can open a TCP connection.
+      test:
+        - CMD
+        - bash
+        - -c
+        - exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /health HTTP/1.0\r\n\r\n' >&3 && head -n1 <&3 | grep -q ' 200 '
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    depends_on:
+      qlever: { condition: service_started }
+    logging: *logging
+
+  osm2rdf-update:
+    # Applies the OSM minutely diffs to QLever. Needs the state built by `osm2rdf init-state` (docs/planet-import.md),
+    # so it only runs with `--profile updater`.
+    profiles: [updater]
+    image: sophox/osm2rdf:local
+    build:
+      context: ..
+      dockerfile: docker/rust.Dockerfile
+      target: osm2rdf
+    restart: unless-stopped
+    init: true
+    <<: *hardening
+    read_only: true
+    user: "${SOPHOX_UID:-1000}:${SOPHOX_GID:-1000}"
+    command:
+      - update
+      - --state-dir
+      - /data/state
+      - --sparql-url
+      - http://qlever:7001/
+      - --access-token-env
+      - QLEVER_ACCESS_TOKEN
+    environment:
+      QLEVER_ACCESS_TOKEN: ${QLEVER_ACCESS_TOKEN:?set QLEVER_ACCESS_TOKEN in docker/.env}
+      RUST_LOG: info
+    volumes:
+      - ${SOPHOX_DATA:?set SOPHOX_DATA in docker/.env}/state:/data/state
+    ulimits:
+      nofile: { soft: 1048576, hard: 1048576 }
+    networks: [backend]
+    depends_on:
+      qlever: { condition: service_healthy }
+    logging: *logging
+
+  gui:
+    # The query GUI and Map Editor: static files served by nginx.
+    image: sophox/gui:local
+    build:
+      context: ../wikidata-query-gui
+      dockerfile: ../docker/gui.Dockerfile
+    restart: unless-stopped
+    init: true
+    <<: *hardening
+    read_only: true
+    tmpfs: [/tmp]
+    networks: [frontend]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    logging: *logging
+
+networks:
+  # Traefik, the proxy and the GUI.
+  frontend:
+  # QLever, the proxy and the updater. Nothing here is published to the host. It is not `internal: true` because QLever
+  # reaches Wikidata for federated queries and the updater reaches the OSM replication server.
+  backend:
+
+volumes:
+  traefik-acme:

@@ -1,0 +1,19 @@
+[Unit]
+Description=Sophox stack (Traefik, QLever, sparql-proxy, GUI, updater)
+After=docker.service network-online.target
+Requires=docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# Change to where the repo is checked out on the server.
+WorkingDirectory=/opt/sophox
+# `git pull` first if the server should follow the repo. Builds only what changed (BuildKit cache).
+# Once the updater state exists (docs/planet-import.md), add `--profile updater` after `-f docker/compose.yml` in both lines.
+ExecStart=/usr/bin/docker compose --env-file docker/qlever.env --env-file docker/.env -f docker/compose.yml up -d --build --remove-orphans
+ExecStop=/usr/bin/docker compose --env-file docker/qlever.env --env-file docker/.env -f docker/compose.yml stop
+TimeoutStartSec=1h
+
+[Install]
+WantedBy=multi-user.target
