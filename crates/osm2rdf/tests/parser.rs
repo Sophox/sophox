@@ -73,6 +73,61 @@ fn rel_loc_is_the_only_difference() {
     assert!(found > 0, "some relation should get a location");
 }
 
+/// Geometries are an addition: without them the statements are the same, so that `--skip-geometry` is the old output.
+#[test]
+fn geometry_is_the_only_difference() {
+    let reader = PbfReader::open(fixture("osm2rdf/dense_geometry.osm.pbf")).unwrap();
+    let run = |geometry| {
+        let opts = ConvertOptions {
+            way_geo: true,
+            add_rel_loc: true,
+            geometry,
+        };
+        sorted(parser::convert_to_vec(&reader, opts).unwrap().0)
+    };
+    let (with, without) = (run(true), run(false));
+    assert_eq!(with.len(), without.len());
+    let mut found = 0;
+    for (a, b) in with.iter().zip(&without) {
+        let stripped: String = a
+            .val
+            .buf
+            .lines()
+            .filter(|l| {
+                !(l.starts_with("geo:hasGeometry ")
+                    || l.starts_with("geo:asWKT ")
+                    || l.starts_with("<https://www.openstreetmap.org/geom/"))
+            })
+            .map(|l| format!("{l}\n"))
+            .collect();
+        assert_eq!(stripped, b.val.buf, "{:?} {}", a.elem, a.id);
+        found += usize::from(stripped != a.val.buf);
+    }
+    // 8 ways and 4 relations have one; the fixture's other ways and relations, and all its nodes, do not
+    assert_eq!(found, 12);
+}
+
+/// Geometries that cannot be built are left out and counted.
+#[test]
+fn geometry_statistics() {
+    let reader = PbfReader::open(fixture("osm2rdf/dense_geometry.osm.pbf")).unwrap();
+    let opts = ConvertOptions {
+        way_geo: true,
+        add_rel_loc: true,
+        geometry: true,
+    };
+    let (_, stats) = parser::convert_to_vec(&reader, opts).unwrap();
+    // way 120 has a node that is not in the file, and multipolygon 204 a way that is not
+    assert_eq!(
+        (
+            stats.geometries,
+            stats.geometry_missing_data,
+            stats.geometry_invalid
+        ),
+        (12, 2, 0)
+    );
+}
+
 fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
@@ -122,7 +177,11 @@ fn convert_to_ttl(name: &str, extra_args: &[&str]) -> Vec<(String, String)> {
 /// The expected TTL of every `osm2rdf` fixture extract, as insta snapshots.
 #[test]
 fn generate_ttl() {
-    for name in ["dense_test1.osm.pbf", "dense_sophox.osm.pbf"] {
+    for name in [
+        "dense_test1.osm.pbf",
+        "dense_sophox.osm.pbf",
+        "dense_geometry.osm.pbf",
+    ] {
         let stem = name
             .trim_end_matches(".osm.pbf")
             .trim_start_matches("dense_");

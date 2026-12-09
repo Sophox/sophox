@@ -1,0 +1,143 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<!-- Ways and relations of every geometry kind, around Paris. No Python importer output exists for it, since the Python
+     importer writes no geometries. Expected output: tests/snapshots/parser__generate_ttl@geometry__osm-000001.ttl.gz.snap
+     Nodes 1-4 are a square (lon 2.2-2.4, lat 48.8-48.9), 5-8 a smaller one inside it, 20-23 a square away from both.
+     Cafe 10 is inside the small square, shop 11 inside the big one but outside the small one, 12 outside both. -->
+<osm version="0.6" generator="testdata" upload="false">
+    <node id="1" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="48.8" lon="2.2"/>
+    <node id="2" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="48.8" lon="2.4"/>
+    <node id="3" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="48.9" lon="2.4"/>
+    <node id="4" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="48.9" lon="2.2"/>
+    <node id="5" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="48.84" lon="2.28"/>
+    <node id="6" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="48.84" lon="2.32"/>
+    <node id="7" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="48.86" lon="2.32"/>
+    <node id="8" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="48.86" lon="2.28"/>
+    <node id="10" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="48.85" lon="2.3">
+        <tag k="amenity" v="cafe"/>
+    </node>
+    <node id="11" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="48.82" lon="2.25">
+        <tag k="shop" v="bakery"/>
+    </node>
+    <node id="12" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="48.95" lon="2.5">
+        <tag k="shop" v="kiosk"/>
+    </node>
+    <node id="20" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="49.0" lon="2.6"/>
+    <node id="21" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="49.0" lon="2.7"/>
+    <node id="22" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="49.1" lon="2.7"/>
+    <node id="23" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="49.1" lon="2.6"/>
+    <!-- a closed way with area tags: a POLYGON -->
+    <way id="100" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100">
+        <tag k="building" v="yes"/>
+        <nd ref="1"/>
+        <nd ref="2"/>
+        <nd ref="3"/>
+        <nd ref="4"/>
+        <nd ref="1"/>
+    </way>
+    <!-- a closed way that is no area (a roundabout): a LINESTRING -->
+    <way id="101" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100">
+        <tag k="highway" v="residential"/>
+        <tag k="junction" v="roundabout"/>
+        <nd ref="5"/>
+        <nd ref="6"/>
+        <nd ref="7"/>
+        <nd ref="8"/>
+        <nd ref="5"/>
+    </way>
+    <!-- an open way, tagged as an area: a LINESTRING -->
+    <way id="102" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100">
+        <tag k="building" v="yes"/>
+        <nd ref="1"/>
+        <nd ref="2"/>
+        <nd ref="3"/>
+    </way>
+    <!-- an area that a tag says is not one -->
+    <way id="103" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100">
+        <tag k="building" v="yes"/>
+        <tag k="area" v="no"/>
+        <nd ref="5"/>
+        <nd ref="6"/>
+        <nd ref="7"/>
+        <nd ref="8"/>
+        <nd ref="5"/>
+    </way>
+    <!-- the rings of the multipolygons, with no tags of their own -->
+    <way id="110" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100">
+        <nd ref="1"/>
+        <nd ref="2"/>
+        <nd ref="3"/>
+        <nd ref="4"/>
+        <nd ref="1"/>
+    </way>
+    <way id="111" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100">
+        <nd ref="5"/>
+        <nd ref="6"/>
+        <nd ref="7"/>
+        <nd ref="8"/>
+        <nd ref="5"/>
+    </way>
+    <!-- a ring in two open halves, one of them backwards -->
+    <way id="112" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100">
+        <nd ref="20"/>
+        <nd ref="21"/>
+        <nd ref="22"/>
+    </way>
+    <way id="113" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100">
+        <nd ref="20"/>
+        <nd ref="23"/>
+        <nd ref="22"/>
+    </way>
+    <!-- a way with a missing node: no geometry -->
+    <way id="120" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100">
+        <tag k="building" v="yes"/>
+        <nd ref="1"/>
+        <nd ref="2"/>
+        <nd ref="999"/>
+        <nd ref="1"/>
+    </way>
+    <!-- a multipolygon with a hole: a POLYGON with an inner ring -->
+    <relation id="200" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100">
+        <tag k="type" v="multipolygon"/>
+        <tag k="landuse" v="forest"/>
+        <member type="way" ref="110" role="outer"/>
+        <member type="way" ref="111" role="inner"/>
+    </relation>
+    <!-- a boundary of two open ways: a POLYGON -->
+    <relation id="201" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100">
+        <tag k="type" v="boundary"/>
+        <tag k="boundary" v="administrative"/>
+        <member type="way" ref="112" role="outer"/>
+        <member type="way" ref="113" role="outer"/>
+        <member type="node" ref="20" role="admin_centre"/>
+    </relation>
+    <!-- two separate rings: a MULTIPOLYGON -->
+    <relation id="202" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100">
+        <tag k="type" v="multipolygon"/>
+        <tag k="natural" v="water"/>
+        <member type="way" ref="110" role="outer"/>
+        <member type="way" ref="112" role="outer"/>
+        <member type="way" ref="113" role="outer"/>
+    </relation>
+    <!-- not an area: a GEOMETRYCOLLECTION of the member node and ways, without the relation member -->
+    <relation id="203" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100">
+        <tag k="type" v="route"/>
+        <tag k="route" v="bus"/>
+        <member type="node" ref="11" role="stop"/>
+        <member type="way" ref="102" role="forward"/>
+        <member type="relation" ref="200" role="sub"/>
+    </relation>
+    <!-- a multipolygon with a way that is not in the file: no geometry -->
+    <relation id="204" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100">
+        <tag k="type" v="multipolygon"/>
+        <member type="way" ref="110" role="outer"/>
+        <member type="way" ref="998" role="inner"/>
+    </relation>
+    <!-- only relation members, and a relation with none: nothing to build -->
+    <relation id="205" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100">
+        <tag k="type" v="route_master"/>
+        <member type="relation" ref="203" role="route"/>
+    </relation>
+    <relation id="206" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100">
+        <tag k="type" v="site"/>
+    </relation>
+</osm>

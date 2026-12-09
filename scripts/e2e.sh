@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
 # End-to-end test: convert an OSM file with osm2rdf, index it in QLever, serve it through sparql-proxy, and query it.
-# Usage: scripts/e2e.sh [file.osm.pbf]   (default: the tiny Sophox fixture)
+# Usage: scripts/e2e.sh [file.osm.pbf]   (default: the tiny Sophox fixture, and a fixture with geometries)
 # Needs Docker. The QLever image is pinned in docker/qlever.env.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-PBF="${1:-$ROOT/crates/osm2rdf/tests/fixtures/osm2rdf/dense_sophox.osm.pbf}"
+FIXTURES="$ROOT/crates/osm2rdf/tests/fixtures/osm2rdf"
+PBF="${1:-$FIXTURES/dense_sophox.osm.pbf}"
+# The second file is only for the default run: the queries on its geometries
+GEOMETRY_PBF=""
+[[ $# -eq 0 ]] && GEOMETRY_PBF="$FIXTURES/dense_geometry.osm.pbf"
 # shellcheck source=../docker/qlever.env
 source "$ROOT/docker/qlever.env"
 WORK="$(mktemp -d)"
@@ -25,12 +29,15 @@ cargo build --release --locked --bins --manifest-path "$ROOT/Cargo.toml"
 docker build -q -f "$ROOT/docker/rust.Dockerfile" --target sparql-proxy -t sophox/sparql-proxy:e2e "$ROOT" >/dev/null
 
 echo "== Converting $PBF"
-mkdir -p "$WORK/ttl" "$WORK/index"
+mkdir -p "$WORK/ttl" "$WORK/ttl2" "$WORK/index"
 "$ROOT/target/release/osm2rdf" parse --node-store memory "$PBF" "$WORK/ttl"
+if [[ -n "$GEOMETRY_PBF" ]]; then
+  "$ROOT/target/release/osm2rdf" parse --node-store memory "$GEOMETRY_PBF" "$WORK/ttl2"
+fi
 
 echo "== Indexing"
 docker run --rm -u "$(id -u):$(id -g)" -v "$WORK:/data" -w /data "$QLEVER_IMAGE" -c \
-  "zcat ttl/*.ttl.gz | qlever-index -i index/sophox -F ttl -f - -p true --vocabulary-type on-disk-compressed-geo-split \
+  "{ zcat ttl/*.ttl.gz; echo; zcat ttl2/*.ttl.gz | grep -v '^@prefix'; } | qlever-index -i index/sophox -F ttl -f - -p true --vocabulary-type on-disk-compressed-geo-split \
    > index/build.log 2>&1 || { tail -30 index/build.log; exit 1; }"
 
 echo "== Starting QLever and sparql-proxy"
@@ -62,6 +69,16 @@ expect() { # name, query, expected substring
   fi
 }
 
+expect_not() { # name, query, substring that must not be in the result
+  local out
+  out="$(query "$2" || true)"
+  if [[ -n "$out" && "$out" != *"$3"* ]]; then
+    echo "ok   $1"
+  else
+    echo "FAIL $1: did not expect '$3' in:"; echo "$out"; FAILED=1
+  fi
+}
+
 echo "== Queries"
 expect "prefixes are added" \
   'SELECT ?s WHERE { ?s osmt:name "Tour Eiffel" }' '<https://www.openstreetmap.org/node/7>'
@@ -70,6 +87,27 @@ expect "distance filter" \
   '<https://www.openstreetmap.org/node/7>'
 expect "freshness" \
   'SELECT ?v WHERE { osmroot: schema:dateModified ?v }' '2022-12-31T23:59:59'
+
+if [[ -n "$GEOMETRY_PBF" ]]; then
+  # The building (way 100) contains the bakery (node 11) and the cafe (node 10), but not the kiosk (node 12)
+  expect "way polygon contains a node" \
+    'SELECT ?poi WHERE { osmway:100 geo:hasGeometry/geo:asWKT ?g . ?poi osmm:loc ?l . FILTER geof:sfContains(?g, ?l) }' \
+    '<https://www.openstreetmap.org/node/11>'
+  expect_not "way polygon leaves out a node outside it" \
+    'SELECT ?poi WHERE { osmway:100 geo:hasGeometry/geo:asWKT ?g . ?poi osmm:loc ?l . FILTER geof:sfContains(?g, ?l) }' \
+    '<https://www.openstreetmap.org/node/12>'
+  # The forest (relation 200) is that building with the cafe's square cut out
+  expect "multipolygon contains a node" \
+    'SELECT ?poi WHERE { osmrel:200 geo:hasGeometry/geo:asWKT ?g . ?poi osmm:loc ?l . FILTER geof:sfContains(?g, ?l) }' \
+    '<https://www.openstreetmap.org/node/11>'
+  expect_not "multipolygon hole leaves out a node" \
+    'SELECT ?poi WHERE { osmrel:200 geo:hasGeometry/geo:asWKT ?g . ?poi osmm:loc ?l . FILTER geof:sfContains(?g, ?l) }' \
+    '<https://www.openstreetmap.org/node/10>'
+  expect "geometries are linked by full IRIs" \
+    'SELECT ?g WHERE { osmway:101 geo:hasGeometry ?g }' '<https://www.openstreetmap.org/geom/way/101>'
+  expect_not "nodes have no geometry node" \
+    'SELECT ?g WHERE { osmnode:10 geo:hasGeometry ?g }' 'geom'
+fi
 
 status="$(curl -s -o /dev/null -w '%{http_code}' --data-urlencode 'update=CLEAR ALL' "http://127.0.0.1:$PORT/sparql")"
 if [[ "$status" == 403 ]]; then echo "ok   proxy refuses updates"; else echo "FAIL proxy returned $status for an update"; FAILED=1; fi
