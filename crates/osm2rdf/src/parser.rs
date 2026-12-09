@@ -17,20 +17,18 @@ use std::time::Instant;
 
 use anyhow::Context as _;
 use log::{info, warn};
-use osmflow::nodes::{BulkLoad as _, FileStore as _, MemoryStore, NodeStore};
-use osmflow::{
-    Block, Location, Locator, PbfError, PbfReader, Select, Tags,
-    nodes::{DenseStore, PagedStore},
+use osmflow::nodes::{
+    BulkLoad as _, DenseStore, FileStore as _, MemoryStore, NodeStore, PagedStore,
 };
+use osmflow::{Block, Location, Locator, PbfError, PbfReader, Select, Tags};
 
-use crate::geom;
 use crate::rdf::LatLon;
 use crate::render::{self, Lookup};
 use crate::str_builder::StringBuf;
 use crate::utils::{Element, ElementInfo, Stats};
 use crate::way_data::{NodeBatch, WayData};
 use crate::writer::Writer;
-use crate::{Args, Command, NodeStoreKind};
+use crate::{Args, Command, NodeStoreKind, geom};
 
 /// One object, as the text of its statements.
 #[derive(Debug)]
@@ -363,7 +361,10 @@ pub fn parse(args: Args) -> anyhow::Result<Stats> {
         max_geometry_bytes,
         skip_way_geo,
         add_rel_loc,
-    } = args.cmd;
+    } = args.cmd
+    else {
+        anyhow::bail!("Only the parse command converts a file");
+    };
 
     let opts = ConvertOptions {
         way_geo: !skip_way_geo,

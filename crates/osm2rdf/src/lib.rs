@@ -9,13 +9,13 @@ pub mod geom;
 pub mod parser;
 pub mod rdf;
 pub mod render;
+pub mod sparql;
 pub mod str_builder;
+pub mod update;
 pub mod utils;
 pub mod way_data;
 pub mod wkt;
 pub mod writer;
-
-// const PLANET_URL: &str = "https://planet.openstreetmap.org/replication/minute";
 
 #[derive(Parser, Debug)]
 #[command(about, version)]
@@ -96,37 +96,12 @@ pub enum Command {
         #[arg(value_parser = parse_outdir)]
         output_dir: PathBuf,
     },
-    // /// Download OSM incremental update files and store them as either TTL files or the RDF database.
-    // Update {
-    //     /// Start updating from this sequence ID. By default, gets it from RDF server.
-    //     #[arg(long)]
-    //     seqid: Option<i64>,
-    //     /// Source of the minute data.
-    //     #[arg(long, default_value = PLANET_URL)]
-    //     updater_url: String,
-    //     /// Maximum size in kB for changes to download at once
-    //     #[arg(long, default_value = "10240")]
-    //     max_download: usize,
-    //     /// Do not modify RDF database.
-    //     #[arg(short, long)]
-    //     dry_run: bool,
-    //     /// Approximate maximum uncompressed file size, in MB, per output file. Only used if destination is a directory.
-    //     #[arg(short, long, default_value = "100")]
-    //     max_file_size: usize,
-    //     /// Either a URL of the RDF database, or a directory with TTL files created with the "parse" command.
-    //     #[arg(default_value = "http://localhost:9999/bigdata/namespace/wdq/sparql")]
-    //     destination: String,
-    // },
+    /// Makes the state that `update` keeps current, from the PBF file the index was made from. The state has the
+    /// locations of all nodes and the nodes of ways and members of relations, but no tags, which QLever has.
+    InitState(update::InitStateArgs),
+    /// Applies the minutely replication diffs to the state and to QLever, and keeps doing it as new diffs come.
+    Update(update::UpdateArgs),
 }
-
-// enum Foo {
-//     /// Host URL to upload data. Default: %(default)s
-//     #[arg(
-//     long,
-//     default_value = "http://localhost:9999/bigdata/namespace/wdq/sparql"
-//     )]
-//     host: String,
-// }
 
 fn parse_outdir(path_str: &str) -> anyhow::Result<PathBuf> {
     let path = PathBuf::from(path_str);
