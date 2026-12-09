@@ -2,7 +2,7 @@
 
 Run by hand, once, on the new server (24 CPUs, 125 GB RAM, 3.5 TB disk, Docker 29 with Compose v5). Afterwards the stack runs by itself: minutely updates and a weekly index rebuild.
 
-Steps that need the updater (`osm2rdf update`, `osm2rdf init-state`) are marked **[needs updater]**. They don't exist yet; the stack runs without them, but its data then stops getting fresher.
+The updater (`osm2rdf init-state` and `osm2rdf update`) uses `osmflow-state`, which is not published yet: it is a path dependency on a checkout beside this repository (see the `[patch.crates-io]` section of `Cargo.toml`). Until it is published or reachable, `docker build` and CI cannot build `osm2rdf`, and the images below come from a build on a machine that has the checkout.
 
 Paths used below (change them if you like, but keep `SOPHOX_DATA` the same in `docker/.env`):
 
@@ -81,7 +81,7 @@ ls $SOPHOX_DATA/ttl | head; ls $SOPHOX_DATA/ttl/*.ttl.gz | wc -l
 - `--node-store paged` (the default) keeps node locations in a 55 GB file, which fits next to the page cache. `dense` needs 107 GB of cache in RAM; `memory` is only for small extracts.
 - `--workers` defaults to the CPU count minus two; `--writers` (4) compress the output. If `parse` is slower than about 1 h and the CPUs aren't busy, try `--writers 8`.
 
-## 4. Build the updater state: `osm2rdf init-state` **[needs updater]**
+## 4. Build the updater state: `osm2rdf init-state`
 
 ```bash
 docker run --rm -u "$(id -u):$(id -g)" \
@@ -89,7 +89,11 @@ docker run --rm -u "$(id -u):$(id -g)" \
   sophox/osm2rdf:local init-state --state-dir /state /planet/planet-latest.osm.pbf
 ```
 
-This builds the local copy of the planet that the minutely updater needs (node locations, way and relation members, reverse indexes, the replication timestamp and sequence number) in `$SOPHOX_DATA/state`. It may later be folded into step 3; then skip this step.
+This builds the local copy of the planet's topology that the minutely updater needs in `$SOPHOX_DATA/state`: every node's location (`nodes.cache`, about 5 bytes per node), and the nodes of ways and members of relations with the indexes to find the ways through a node and the relations of a member (`state.redb`). It keeps no tags, which QLever has. The file must be sorted by type and ID, as the planet is. It replaces a state that is already in the directory.
+
+The state also records where the file is in the replication stream, which the updater continues from: the sequence in the file's header, or if the header has none, the sequence found from the file's timestamp in the planet's minutely stream, `https://planet.openstreetmap.org/replication/minute`, which `init-state` then reads over HTTP. `--replication-url URL` names another stream (a Geofabrik extract's, say) and `--sequence N` the sequence the file is up to, if the header's or the found one is not right. Diffs read are kept in `$SOPHOX_DATA/state/replication`.
+
+Make the state from the same file the index is made from, and keep the file until both are done.
 
 ## 5. Build the QLever index
 
@@ -152,12 +156,14 @@ docker compose logs -f qlever
 
 DNS for `SOPHOX_HOST` must point to the server, and ports 80 and 443 must be reachable, for Let's Encrypt. To rehearse without touching the production certificate limits, set `ACME_CA_SERVER` to the staging URL in `docker/.env` (see the comments there).
 
-Start the updater too, once step 4 is done and `osm2rdf update` exists **[needs updater]**:
+Start the updater too, once step 4 is done:
 
 ```bash
 docker compose --profile updater up -d --build
 docker compose logs -f osm2rdf-update
 ```
+
+The service runs `osm2rdf update --state-dir /data/state --sparql-url http://qlever:7001/ --access-token-env QLEVER_ACCESS_TOKEN`. It applies the diffs after the state's sequence, up to 60 at a time (`--max-diffs`), and then waits for newer ones (`--wait`, 60 seconds; `--once` stops instead). Each batch goes to QLever as SPARQL UPDATE requests with the token as a bearer token; the state keeps its place only after QLever has taken the whole batch. A stop (SIGTERM) lets the batch in progress finish. The replication directory of the state is not cleaned up: it grows by the size of the diffs, which is a few GB a day for the planet, and the diffs before the state's sequence can be deleted.
 
 Start everything at boot: copy `docker/systemd/sophox.service` to `/etc/systemd/system/`, fix `WorkingDirectory`, add `--profile updater` as that file says, then `systemctl enable --now sophox.service`. Each boot then runs `docker compose up -d --build`, which rebuilds only what changed.
 
@@ -226,4 +232,5 @@ On this branch, in Docker with the pinned QLever image:
 - `osm2rdf parse --max-file-size 1` of Liechtenstein gives 22 files, each with its own prefix block; `scripts/build-index.sh` reads all 22 as separate parallel inputs ("Processing triples from 22 input streams") and builds an index of 747,727 triples. New York City, 29 files: 18,489,348 triples. `just e2e` and `scripts/e2e.sh <file>` use the same script.
 - For comparison, `zcat ttl/*.ttl.gz | qlever-index -f - -p true` also gave identical triple counts on both. That works only because every file repeats the same prefixes; it is outside what the QLever documentation promises, so it is not used.
 - The rebuild: insert a triple with the token, run `scripts/rebuild-index.sh`, then restart the container. The triple is still there, the delta is 0 inserted and 0 deleted, and 40 updates sent while a rebuild ran were all kept.
-- Not run: the planet itself, and `init-state` and `update`, which don't exist yet.
+- `scripts/e2e.sh` makes the state of a small "old" file, indexes the file, applies an osmChange diff (tag changes, created and deleted objects of each kind, a tagged and an untagged node moved, a member way of a multipolygon moved) with `osm2rdf update --once`, and compares all triples of QLever with those of an index of the "new" file (`crates/osm2rdf/tests/fixtures/update`): they are the same.
+- Not run: the planet itself, and `init-state` and `update` on anything but those fixtures. Also known: the pinned QLever does not keep a batch sent twice idempotent. After the same diff is applied a second time, triples that the first time deleted are back, though a lookup by subject does not find them. The updater sends a batch twice only if it crashes after QLever took the batch and before the state kept it; the weekly `rebuild-index` does not remove such triples.

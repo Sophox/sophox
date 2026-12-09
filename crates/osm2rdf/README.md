@@ -112,6 +112,21 @@ render::relation(id, tags, members, &lookup, &opts, &info) -> Rendered;
 `Rendered` has the `text` to write after the subject (`osmway:123\n`), the `osmm:loc` that was computed, and whether the
 geometry was written or why not; `Rendered::tally` adds these to `Stats`. `render::MemoryLookup` is a `Lookup` in memory.
 
+## Keeping QLever current
+
+```shell
+osm2rdf init-state --state-dir state planet.osm.pbf
+osm2rdf update --state-dir state --sparql-url http://localhost:7001/ --access-token-env QLEVER_ACCESS_TOKEN
+```
+
+`init-state` keeps the topology of the file (node locations, the nodes of ways, the members of relations) in
+`--state-dir`, with its place in the replication stream (`--replication-url`, `--sequence`). `update` applies the
+diffs after that place to the state and to QLever, as SPARQL UPDATE requests with the bearer token in the named
+environment variable, until `--once`, or for ever (`--max-diffs`, `--wait`). Created, modified and deleted objects have
+their statements replaced or deleted; ways and relations that only moved get a new `osmm:loc` and geometry
+(`render::way_geometry_part` and `render::relation_geometry_part`). `--replication-dir` reads the diffs from a local
+directory instead of a server. `update` renders with the options `parse` has by default. See `src/update.rs`.
+
 ## Relation to the Python importer
 
 `tests/fixtures/osm2rdf/src/sophox.osm` is a tiny extract that uses every encoding rule. CI converts it (as
@@ -133,7 +148,7 @@ The output follows `osm2rdf/osmutils.py`, `RdfHandler.py` and `RdfFileHandler.py
 * Ways and relations have geometries, which the Python importer does not write: it needs `--skip-geometry` to give the
   same output.
 * The node cache of the Python importer is not read or written: node locations are in osmflow's stores.
-* `update` (SPARQL updates) is not implemented.
+* `init-state` and `update` (below) keep QLever current from replication diffs (see "Keeping QLever current"); the Python updaters are not reproduced.
 
 `--add-rel-loc` computes `osmm:loc` of relations at import time as `updateRelLoc.py` does later: the centroid of the
 member nodes' locations and the member ways' `osmm:loc` points; relations with relation members, and those with no

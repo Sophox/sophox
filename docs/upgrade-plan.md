@@ -126,16 +126,17 @@ To do:
 
 ## Phase B: minutely updates (`osm2rdf update`)
 
-- **Fetching:** osmflow `Replication` downloads diffs. When behind, merge many diffs into one batch, keeping only the last version of each object, so catching up costs far less than replaying minute by minute.
-- **Applying a batch:**
-  1. Apply it to the local state: nodes, ways, relations, reverse indexes.
-  2. Work out the dirty set: changed objects, plus ways whose nodes moved, plus relations whose members changed or moved, transitively.
-  3. Rebuild the triples of every dirty object from the local state. The Python updater never moved ways when their nodes moved; this one does.
-  4. Send one SPARQL UPDATE to QLever with the bearer token:
-     - `DELETE { ?s ?p ?o } WHERE { VALUES ?s { … } ?s ?p ?o }` for the dirty subjects and their geometry nodes
-     - `INSERT DATA { … }`
-     - the new `schema:dateModified` and `schema:version`
-- **Crash safety:** the sequence number is stored with the local state, and updates are idempotent, so after a crash the updater re-applies the last batch.
+Built (`crates/osm2rdf/src/update.rs` and `sparql.rs`; the commands are in `docs/planet-import.md`):
+
+- **State:** `osm2rdf init-state` makes the state of a PBF file with `osmflow-state`, without tags: node locations, the nodes of ways, the members of relations, and the ways through each node and relations of each member, with the file's place in the replication stream. QLever has the tags.
+- **Fetching:** `osm2rdf update` reads the minutely stream the state records (the planet's by default) through osmflow's `Replication`, and applies up to `--max-diffs` diffs (60) at a time, merged into one batch that keeps only the last version of each object, so catching up costs far less than replaying minute by minute. `--replication-dir` reads a local directory of diffs, for tests.
+- **Applying a batch:** the state applies it and tells what changed, which `QleverSink` sends as SPARQL UPDATE requests with the bearer token read from an environment variable:
+  - A created or modified node, way or relation: its statements, and those of its geometry node, are replaced by what `render` makes of it, with its node locations read from the state after the batch. A deleted one: they are deleted. A node without tags has no statements, so a change to one only deletes.
+  - A way whose nodes moved, or a relation whose members moved or changed, while it did not change itself: only its `osmm:loc` (or `osmm:loc:error`), its `geo:hasGeometry` and its geometry node's `geo:asWKT` are replaced. The ways and relations are for the state to tell: it is the Python updater that never moved ways. Relations of relations are not followed.
+  - `osmroot: schema:dateModified` becomes the time of the batch's last diff.
+  - Each request is `DELETE { ?s ?p ?o } WHERE { VALUES ?s { … } ?s ?p ?o }` for the subjects, then `INSERT DATA { … }`, for objects that add up to about 4 MB.
+- **Crash safety:** the state keeps its place only after the sink has the whole batch. The sink does not know what QLever has (`applied()` is none), so after a crash the last batch is sent again, as requests that replace by subject. The pinned QLever does not keep that idempotent (see `docs/planet-import.md`).
+- **Not built:** `schema:version`, and `updateRelLoc.py`'s other duties; the updater reads the options `parse` has by default, so an index made with `--skip-geometry` or other options is not what it keeps current.
 - **Rebuilds:** schedule `rebuild-index` weekly to start. Measure query slowdown from delta triples to tune the interval.
   - QLever reports about 20 minutes per 10 B triples on fast NVMe.
   - A rebuild needs room for a second copy of the index. The pinned QLever swaps the new index in without a restart, so there is no downtime (verified; see `docs/planet-import.md`). `scripts/rebuild-index.sh` and `docker/systemd/` run it weekly.
