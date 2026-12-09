@@ -1,0 +1,78 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<!-- old.osm after replication/000/000/002.osc: an edited node, way and relation (10, 102, 203); a tagged node moved
+     (11); an untagged node moved under a way that nothing else changed (8: ways 101, and so relation 200); objects
+     created (13, 26, 27, 103, 204) and deleted (12, 24, 25, 104, 205). Its latest change is replication/state.txt's time. -->
+<osm version="0.6" generator="testdata" upload="false">
+    <node id="1" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="48.8" lon="2.2"/>
+    <node id="2" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="48.8" lon="2.4"/>
+    <node id="3" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="48.9" lon="2.4"/>
+    <node id="4" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="48.9" lon="2.2"/>
+    <node id="5" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="48.84" lon="2.28"/>
+    <node id="6" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="48.84" lon="2.32"/>
+    <node id="7" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="48.86" lon="2.32"/>
+    <node id="8" version="2" timestamp="2021-01-15T10:00:00Z" uid="2" user="bob" changeset="200" lat="48.87" lon="2.28"/>
+    <node id="10" version="2" timestamp="2021-01-15T10:00:00Z" uid="2" user="bob" changeset="200" lat="48.85" lon="2.3">
+        <tag k="amenity" v="restaurant"/>
+    </node>
+    <node id="11" version="2" timestamp="2021-01-15T10:00:00Z" uid="2" user="bob" changeset="200" lat="48.82" lon="2.26">
+        <tag k="shop" v="bakery"/>
+    </node>
+    <node id="13" version="1" timestamp="2021-03-04T05:06:07Z" uid="2" user="bob" changeset="201" lat="48.83" lon="2.23">
+        <tag k="shop" v="florist"/>
+    </node>
+    <node id="20" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="49.0" lon="2.6"/>
+    <node id="21" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="49.0" lon="2.7"/>
+    <node id="22" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="49.1" lon="2.7"/>
+    <node id="26" version="1" timestamp="2021-03-04T05:06:07Z" uid="2" user="bob" changeset="201" lat="48.83" lon="2.35"/>
+    <node id="27" version="1" timestamp="2021-03-04T05:06:07Z" uid="2" user="bob" changeset="201" lat="48.87" lon="2.35"/>
+    <way id="100" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100">
+        <tag k="building" v="yes"/>
+        <nd ref="1"/>
+        <nd ref="2"/>
+        <nd ref="3"/>
+        <nd ref="4"/>
+        <nd ref="1"/>
+    </way>
+    <way id="101" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100">
+        <tag k="landuse" v="grass"/>
+        <nd ref="5"/>
+        <nd ref="6"/>
+        <nd ref="7"/>
+        <nd ref="8"/>
+        <nd ref="5"/>
+    </way>
+    <way id="102" version="2" timestamp="2021-01-15T10:00:00Z" uid="2" user="bob" changeset="200">
+        <tag k="highway" v="tertiary"/>
+        <nd ref="20"/>
+        <nd ref="21"/>
+        <nd ref="22"/>
+    </way>
+    <way id="103" version="1" timestamp="2021-03-04T05:06:07Z" uid="2" user="bob" changeset="201">
+        <tag k="highway" v="footway"/>
+        <nd ref="13"/>
+        <nd ref="26"/>
+        <nd ref="27"/>
+    </way>
+    <relation id="200" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100">
+        <tag k="type" v="multipolygon"/>
+        <member type="way" ref="100" role="outer"/>
+        <member type="way" ref="101" role="inner"/>
+    </relation>
+    <relation id="202" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100">
+        <tag k="type" v="route"/>
+        <tag k="route" v="bus"/>
+        <member type="way" ref="102" role=""/>
+        <member type="node" ref="11" role="stop"/>
+    </relation>
+    <relation id="203" version="2" timestamp="2021-01-15T10:00:00Z" uid="2" user="bob" changeset="200">
+        <tag k="type" v="site"/>
+        <member type="node" ref="10" role=""/>
+    </relation>
+    <relation id="204" version="1" timestamp="2021-03-04T05:06:07Z" uid="2" user="bob" changeset="201">
+        <tag k="type" v="route"/>
+        <tag k="route" v="foot"/>
+        <member type="way" ref="103" role=""/>
+        <member type="node" ref="13" role="stop"/>
+        <member type="way" ref="100" role=""/>
+    </relation>
+</osm>

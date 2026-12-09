@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
 # End-to-end test: convert an OSM file with osm2rdf, index it in QLever, serve it through sparql-proxy, and query it.
+# Then, for the updater: apply a replication diff to an index of the "old" update fixture with `osm2rdf update`, and
+# check that QLever has exactly the triples of an index of the "new" fixture.
 # Usage: scripts/e2e.sh [file.osm.pbf]   (default: the tiny Sophox fixture, and a fixture with geometries)
 # Needs Docker. The QLever image is pinned in docker/qlever.env.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 FIXTURES="$ROOT/crates/osm2rdf/tests/fixtures/osm2rdf"
+UPDATE_FIXTURES="$ROOT/crates/osm2rdf/tests/fixtures/update"
+OSM2RDF="$ROOT/target/release/osm2rdf"
 PBF="${1:-$FIXTURES/dense_sophox.osm.pbf}"
 # The second file is only for the default run: the queries on its geometries
 GEOMETRY_PBF=""
@@ -18,7 +22,7 @@ TOKEN="e2e-token"
 PORT="${E2E_PORT:-18080}"
 
 cleanup() {
-  docker rm -f "$NET-qlever" "$NET-proxy" >/dev/null 2>&1 || true
+  docker ps -aq --filter "name=^$NET-" | xargs -r docker rm -f >/dev/null 2>&1 || true
   docker network rm "$NET" >/dev/null 2>&1 || true
   rm -rf "$WORK"
 }
@@ -26,38 +30,59 @@ trap cleanup EXIT
 
 echo "== Building"
 cargo build --release --locked --bins --manifest-path "$ROOT/Cargo.toml"
-docker build -q -f "$ROOT/docker/rust.Dockerfile" --target sparql-proxy -t sophox/sparql-proxy:e2e "$ROOT" >/dev/null
+# The image of the binary just built, not docker/rust.Dockerfile's build: that cannot reach osmflow-state, a path
+# dependency outside this repository, until it is published (see docs/planet-import.md)
+mkdir -p "$WORK/proxy"
+cp "$ROOT/target/release/sparql-proxy" "$WORK/proxy/"
+docker build -q -t sophox/sparql-proxy:e2e -f - "$WORK/proxy" >/dev/null <<'DOCKERFILE'
+FROM debian:trixie-slim
+COPY sparql-proxy /usr/local/bin/
+EXPOSE 8080
+ENTRYPOINT ["sparql-proxy"]
+DOCKERFILE
 
 echo "== Converting $PBF"
-mkdir -p "$WORK/ttl" "$WORK/ttl2" "$WORK/index"
-"$ROOT/target/release/osm2rdf" parse --node-store memory --max-file-size "${E2E_MAX_FILE_SIZE:-1}" "$PBF" "$WORK/ttl"
+mkdir -p "$WORK/ttl" "$WORK/ttl2"
+"$OSM2RDF" parse --node-store memory --max-file-size "${E2E_MAX_FILE_SIZE:-1}" "$PBF" "$WORK/ttl"
 if [[ -n "$GEOMETRY_PBF" ]]; then
-  "$ROOT/target/release/osm2rdf" parse --node-store memory "$GEOMETRY_PBF" "$WORK/ttl2"
+  "$OSM2RDF" parse --node-store memory "$GEOMETRY_PBF" "$WORK/ttl2"
   # Its files have the same names as the first's: move them, renamed, to the one directory build-index.sh reads
   for f in "$WORK/ttl2"/*.ttl.gz; do mv "$f" "$WORK/ttl/geometry-$(basename "$f")"; done
 fi
 
-echo "== Indexing $(ls "$WORK/ttl" | wc -l) file(s), the way docs/planet-import.md does"
-QUIET=1 STXXL_MEMORY=1G PARSER_BUFFER_SIZE=10M TRIPLES_PER_BATCH=100000 \
-  "$ROOT/scripts/build-index.sh" "$WORK/ttl" "$WORK/index"
+build_index() { # name, ttl dir: indexes the files in the directory, as docs/planet-import.md does, into $WORK/NAME
+  mkdir -p "$WORK/$1"
+  QUIET=1 STXXL_MEMORY=1G PARSER_BUFFER_SIZE=10M TRIPLES_PER_BATCH=100000 \
+    "$ROOT/scripts/build-index.sh" "$2" "$WORK/$1"
+}
+start_qlever() { # name, [host port]: serves the index in $WORK/NAME, which takes updates with the token
+  docker run -d --name "$NET-$1" --network "$NET" ${2:+-p "127.0.0.1:$2:7001"} -u "$(id -u):$(id -g)" \
+    -v "$WORK/$1:/data" -w /data "$QLEVER_IMAGE" \
+    -c "qlever-server -i sophox -p 7001 -j 2 -m 1G -a $TOKEN --persist-updates" >/dev/null
+}
+wait_for() { # url
+  for _ in $(seq 60); do
+    curl -sf --data-urlencode 'query=ASK {}' "$1" >/dev/null 2>&1 && return
+    sleep 0.5
+  done
+}
+
+echo "== Indexing $(ls "$WORK/ttl" | wc -l) file(s)"
+build_index main "$WORK/ttl"
 
 echo "== Starting QLever and sparql-proxy"
 docker network create "$NET" >/dev/null
-docker run -d --name "$NET-qlever" --network "$NET" -u "$(id -u):$(id -g)" -v "$WORK/index:/data" -w /data "$QLEVER_IMAGE" \
-  -c "qlever-server -i sophox -p 7001 -j 2 -m 1G -a $TOKEN --persist-updates" >/dev/null
+start_qlever main
 docker run -d --name "$NET-proxy" --network "$NET" -p "127.0.0.1:$PORT:8080" \
-  -e "QLEVER_URL=http://$NET-qlever:7001/" sophox/sparql-proxy:e2e >/dev/null
+  -e "QLEVER_URL=http://$NET-main:7001/" sophox/sparql-proxy:e2e >/dev/null
 
 query() {
   curl -sf -H 'Accept: text/tab-separated-values' --data-urlencode "query=$1" "http://127.0.0.1:$PORT/sparql"
 }
 update() {
-  docker exec "$NET-qlever" curl -sf -H "Authorization: Bearer $TOKEN" --data-urlencode "update=$1" http://localhost:7001/ >/dev/null
+  docker exec "$NET-main" curl -sf -H "Authorization: Bearer $TOKEN" --data-urlencode "update=$1" http://localhost:7001/ >/dev/null
 }
-for _ in $(seq 60); do
-  query 'ASK {}' >/dev/null 2>&1 && break
-  sleep 0.5
-done
+wait_for "http://127.0.0.1:$PORT/sparql"
 
 FAILED=0
 expect() { # name, query, expected substring
@@ -143,5 +168,47 @@ INSERT DATA { <https://www.openstreetmap.org/way/99> geo:hasGeometry <https://ww
 expect "inserted geometry joins spatially" \
   'SELECT ?poi WHERE { osmway:99 geo:hasGeometry/geo:asWKT ?g . ?poi osmm:loc ?l . FILTER geof:sfContains(?g, ?l) }' \
   '<https://www.openstreetmap.org/node/7>'
+
+echo "== Replication updates"
+# The old fixture is indexed and brought up to date by `osm2rdf update` from a replication directory; the new fixture,
+# which is the old one with the changes of the diff made, is indexed directly. QLever must end up with the same triples.
+for version in old new; do
+  mkdir -p "$WORK/ttl-$version"
+  "$OSM2RDF" parse --node-store memory "$UPDATE_FIXTURES/$version.osm.pbf" "$WORK/ttl-$version"
+  build_index "$version" "$WORK/ttl-$version"
+  start_qlever "$version" "$((PORT + $([[ $version == old ]] && echo 1 || echo 2)))"
+done
+OLD_URL="http://127.0.0.1:$((PORT + 1))/"
+NEW_URL="http://127.0.0.1:$((PORT + 2))/"
+wait_for "$OLD_URL"
+wait_for "$NEW_URL"
+# The diff is checked in as text; the state of sequence 1 is the old fixture, and sequence 2 is the diff
+cp -r "$UPDATE_FIXTURES/replication" "$WORK/replication"
+gzip "$WORK/replication/000/000/002.osc"
+
+triples() { # url: every triple, sorted. Turtle prints a subject's triples together, N-Triples one on each line.
+  curl -sf -H 'Accept: application/n-triples' --data-urlencode 'query=CONSTRUCT { ?s ?p ?o } WHERE { ?s ?p ?o }' "$1" | sort
+}
+update_old() { # state dir: applies the diff to QLever, as `osm2rdf update` does in production
+  "$OSM2RDF" init-state --state-dir "$1" --replication-dir "$WORK/replication" --sequence 1 "$UPDATE_FIXTURES/old.osm.pbf" >/dev/null
+  QLEVER_ACCESS_TOKEN="$TOKEN" "$OSM2RDF" update --once --state-dir "$1" --replication-dir "$WORK/replication" \
+    --sparql-url "$OLD_URL" --access-token-env QLEVER_ACCESS_TOKEN
+}
+same_triples() { # name
+  triples "$NEW_URL" >"$WORK/new.nt"
+  triples "$OLD_URL" >"$WORK/old.nt"
+  if [[ -s "$WORK/new.nt" ]] && diff -u "$WORK/new.nt" "$WORK/old.nt"; then
+    echo "ok   $1 ($(wc -l <"$WORK/new.nt") triples)"
+  else
+    echo "FAIL $1"; FAILED=1
+  fi
+}
+
+triples "$OLD_URL" >"$WORK/before.nt"
+update_old "$WORK/state"
+if cmp -s "$WORK/before.nt" <(triples "$OLD_URL"); then echo "FAIL the update changed nothing"; FAILED=1; fi
+same_triples "the updated index has the triples of the new fixture"
+# Not checked: the same batch sent again, as after a crash. The requests only replace statements by subject, so the
+# triples should not change, but the pinned QLever then brings back triples deleted before (see QleverSink).
 
 exit $FAILED

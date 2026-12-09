@@ -58,7 +58,7 @@ osm-to-pbf DIR FORMAT="pbf" PREFIX="":
     done
 
 # Regenerate PBF files from OSM source files in tests/fixtures
-gen-pbf: (osm-to-pbf "libosmium") (osm-to-pbf "osm2rdf" "pbf,pbf_dense_nodes=true" "dense_") (osm-to-pbf "osm2rdf" "pbf,pbf_dense_nodes=false" "nodense_")
+gen-pbf: (osm-to-pbf "libosmium") (osm-to-pbf "osm2rdf" "pbf,pbf_dense_nodes=true" "dense_") (osm-to-pbf "osm2rdf" "pbf,pbf_dense_nodes=false" "nodense_") (osm-to-pbf "update")
 
 # Run all tests, review, and approve them
 review:
