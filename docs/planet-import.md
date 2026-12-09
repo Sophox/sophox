@@ -1,0 +1,229 @@
+# Planet import: first start of the Sophox server
+
+Run by hand, once, on the new server (24 CPUs, 125 GB RAM, 3.5 TB disk, Docker 29 with Compose v5). Afterwards the stack runs by itself: minutely updates and a weekly index rebuild.
+
+Steps that need the updater (`osm2rdf update`, `osm2rdf init-state`) are marked **[needs updater]**. They don't exist yet; the stack runs without them, but its data then stops getting fresher.
+
+Paths used below (change them if you like, but keep `SOPHOX_DATA` the same in `docker/.env`):
+
+```bash
+export SOPHOX_DATA=/srv/sophox                    # index/ and state/ are used by the stack; the rest is scratch space
+export REPO=/opt/sophox                           # this repo
+mkdir -p $SOPHOX_DATA/{planet,ttl,cache,index,state}
+```
+
+## 0. Estimates
+
+| What | Size / time | Basis |
+|---|---|---|
+| Planet PBF | 96 GB, downloads in 20-60 min | planet-261130.osm.pbf |
+| Node cache of `parse` (`--node-store paged`) | 55 GB, deleted after | `osm2rdf parse --help` |
+| `parse` time | about 2-2.5 h | us-west (2.7 GB) converts in 124 s with geometries (56 s without); the planet is 35 times bigger |
+| TTL | about 2 TB uncompressed, 170-210 GB as `.ttl.gz` | Geometries make it 2.1 times larger (us-west). Without them, New York City: 63 MB PBF gives 638 MB TTL, 54 MB gzipped, 18.5 M triples |
+| Triples | about 30 billion | 0.29 M triples per MB of PBF (New York City), plus 2 per way and relation with a geometry |
+| Index | allow 1.5 TB | 0.5 TB without geometries; New York City: 16 bytes per triple. Freiburg's planet index with geometries is 1.5-2.5 TB |
+| Index build time | 6-20 h | Freiburg measured 20 h for 100 B triples on a 16-core machine. New York City: 24 s |
+| Index build RAM | about 60 GB for sorting plus about 1.5 GB per thread | `STXXL_MEMORY=60G`, 10 M triples per batch, 24 threads |
+| Temporary disk during the index build | about as much as the index | |
+| Weekly rebuild | about 20 min per 10 B triples, so about 1 h; needs free space for a second index | docs.qlever.dev/rebuild-index |
+
+Disk, worst case: PBF 96 GB + node cache 55 GB + TTL about 200 GB + updater state about 100 GB + index 1.5 TB + temporary files of the index build 1.5 TB = about 3.4 of the 3.5 TB. That is too tight, so free space before the index build: delete the node cache right after `parse` (step 3), and the PBF once `init-state` has read it (step 4). That leaves about 3.2 TB at the peak. (I could not verify that `qlever-index` can put its temporary files on another volume; they are named after the index and written next to it, so plan for one volume.) After the import, delete the TTL as well (step 7). The weekly rebuild needs free space for a second index; `scripts/rebuild-index.sh` refuses to start with less than 1.25 times the index free.
+
+`zcat` decompresses each file on one core, serially, in front of QLever's parallel parser. Expect up to about 1 h extra for the index build compared to the estimate.
+
+## 1. Build the tools
+
+```bash
+cd $REPO
+git submodule update --init                       # wikidata-query-gui, which the gui image is built from
+docker build -f docker/rust.Dockerfile --target osm2rdf -t sophox/osm2rdf:local .
+docker pull "$(sed -n 's/^QLEVER_IMAGE=//p' docker/qlever.env)"
+```
+
+The first build compiles the importer (a few minutes). `docker compose up --build` later reuses the same layers.
+
+Build the GUI image now too, to find build problems (a stale `package-lock.json`, say) before the long import, not after it:
+
+```bash
+cp docker/.env.example docker/.env && chmod 600 docker/.env     # filled in for real in step 6
+export COMPOSE_FILE=docker/compose.yml COMPOSE_ENV_FILES=docker/qlever.env,docker/.env
+docker compose build gui sparql-proxy
+```
+
+`gui` runs `npm ci` and the Grunt build; it needs the GUI's `package-lock.json` to match `package.json`. (The compose file needs `QLEVER_ACCESS_TOKEN` to be set to anything to be read at all; the example file leaves it empty, so for this one command run `QLEVER_ACCESS_TOKEN=x docker compose build gui sparql-proxy`.)
+
+## 2. Download the planet and check it
+
+```bash
+cd $SOPHOX_DATA/planet
+wget -c https://planet.openstreetmap.org/pbf/planet-latest.osm.pbf
+wget -O planet-latest.osm.pbf.md5 https://planet.openstreetmap.org/pbf/planet-latest.osm.pbf.md5
+md5sum -c planet-latest.osm.pbf.md5        # must print: planet-latest.osm.pbf: OK
+```
+
+The `.md5` file names `planet-latest.osm.pbf`, so keep that file name.
+
+## 3. Convert to Turtle: `osm2rdf parse`
+
+```bash
+docker run --rm -u "$(id -u):$(id -g)" \
+  -v $SOPHOX_DATA/planet:/planet:ro -v $SOPHOX_DATA/ttl:/ttl -v $SOPHOX_DATA/cache:/cache \
+  sophox/osm2rdf:local parse \
+    --max-file-size 5000 \
+    --node-cache /cache/osm2rdf-nodes.cache \
+    /planet/planet-latest.osm.pbf /ttl 2>&1 | tee $SOPHOX_DATA/ttl/parse.log
+ls $SOPHOX_DATA/ttl | head; ls $SOPHOX_DATA/ttl/*.ttl.gz | wc -l
+```
+
+- Output: `osm-000001.ttl.gz`, `osm-000002.ttl.gz`, and so on. **Every file starts with its own `@prefix` block.** That is why step 5 feeds the files to QLever one by one.
+- `--max-file-size 5000` makes files of about 5 GB uncompressed, so about 200 files. Do not use the default of 100 (MB) for the planet: step 5 puts one input on the command line per file and stops at about 1500 files.
+- Geometries are on by default (`--skip-geometry` turns them off). They keep the node lists of the ways that relations use in RAM, about 8 GB for the planet, and make `parse` about twice as slow. `--max-geometry-bytes` is not set: no geometry is too large to keep.
+- `--node-store paged` (the default) keeps node locations in a 55 GB file, which fits next to the page cache. `dense` needs 107 GB of cache in RAM; `memory` is only for small extracts.
+- `--workers` defaults to the CPU count minus two; `--writers` (4) compress the output. If `parse` is slower than about 1 h and the CPUs aren't busy, try `--writers 8`.
+
+## 4. Build the updater state: `osm2rdf init-state` **[needs updater]**
+
+```bash
+docker run --rm -u "$(id -u):$(id -g)" \
+  -v $SOPHOX_DATA/planet:/planet:ro -v $SOPHOX_DATA/state:/state \
+  sophox/osm2rdf:local init-state --state-dir /state /planet/planet-latest.osm.pbf
+```
+
+This builds the local copy of the planet that the minutely updater needs (node locations, way and relation members, reverse indexes, the replication timestamp and sequence number) in `$SOPHOX_DATA/state`. It may later be folded into step 3; then skip this step.
+
+## 5. Build the QLever index
+
+```bash
+cd $REPO
+scripts/build-index.sh $SOPHOX_DATA/ttl $SOPHOX_DATA/index
+```
+
+Before you start, free disk: `rm -r $SOPHOX_DATA/cache` (step 3 is done with it) and, if step 4 is done, the PBF (`rm $SOPHOX_DATA/planet/planet-latest.osm.pbf`; download it again if you need `init-state` later).
+
+It writes `sophox.*` into `$SOPHOX_DATA/index` and its log to `sophox.index-log.txt` there. Watch it with `tail -f $SOPHOX_DATA/index/sophox.index-log.txt`. Run it in `tmux` or `screen`: it takes hours.
+
+What the script runs, in the QLever image pinned in `docker/qlever.env`, as your user, with `--ulimit nofile=1048576`:
+
+```bash
+qlever-index -i sophox -s sophox.settings.json --vocabulary-type on-disk-compressed-geo-split \
+  --encode-as-id 'https://www.openstreetmap.org/node/ https://www.openstreetmap.org/way/ https://www.openstreetmap.org/relation/ https://www.openstreetmap.org/geom/way/ https://www.openstreetmap.org/geom/relation/' \
+  --parser-buffer-size 100M --stxxl-memory 60G \
+  -f <(zcat '/ttl/osm-000001.ttl.gz') -F ttl -p true \
+  -f <(zcat '/ttl/osm-000002.ttl.gz') -F ttl -p true \
+  ...                                                  # one pair for each file
+# sophox.settings.json: { "num-triples-per-batch": 10000000 }
+```
+
+The settings and why:
+
+| Setting | Value | Why |
+|---|---|---|
+| `-f <(zcat FILE) -F ttl -p true`, once per file | | The parallel Turtle parser needs all `@prefix` lines in one block at the start of its input. A single `zcat *.ttl.gz \| qlever-index -f - -p true` would meet a prefix block at every file boundary. With one input per file, each input starts with its prefix block. `<(...)` is a bash process substitution (the image's bash runs the command). QLever reads the inputs one after the other. |
+| `--vocabulary-type on-disk-compressed-geo-split` | | Strings on disk, compressed; geometry literals in their own vocabulary for spatial joins. Needs far less RAM than the in-memory types. |
+| `--encode-as-id` | the node, way, relation, geom/way and geom/relation prefixes | An IRI of such a prefix followed by digits is stored in the 64-bit ID itself, not in the vocabulary. Billions of IDs then cost no vocabulary space, and the IDs sort numerically. (Same as Freiburg's Qleverfile for the OSM planet.) `https://www.openstreetmap.org/geom/way/ID` and `.../geom/relation/ID` are the importer's geometry IRIs. |
+| `--parser-buffer-size 100M` | default 10 MB | The buffer must hold a single triple, and a huge multipolygon is one `geo:wktLiteral`. The largest literal is in `parse`'s final statistics (`largest_geometry_bytes`; 3.8 MB on us-west, so expect tens of MB for the planet). If the build stops with an error about a triple that is too large, raise it (and rerun; it's cheap on RAM). |
+| `--stxxl-memory 60G` | | RAM for the external sorts. Freiburg uses 60G on 128 GB. Lower it if the build is killed for lack of memory. |
+| `num-triples-per-batch: 10000000` | default 100000 | Bigger batches parse faster. Each thread holds one batch, so memory grows with threads times batch size. Lower to 5000000 if memory is short, or set `NUM_THREADS=16`. |
+| `--ulimit nofile` | 1048576 | The external sorts open many files. |
+
+Override the script's defaults with environment variables if needed: `STXXL_MEMORY`, `PARSER_BUFFER_SIZE`, `TRIPLES_PER_BATCH`, `NUM_THREADS`, `NOFILE`.
+
+When it ends with `Index build completed`, check:
+
+```bash
+ls -la $SOPHOX_DATA/index | head -40       # sophox.index.pso etc., sophox.vocabulary.*
+grep -E 'ERROR|WARN' $SOPHOX_DATA/index/sophox.index-log.txt | head
+```
+
+## 6. Start the stack
+
+```bash
+cd $REPO
+chmod 600 docker/.env                       # created in step 1; it holds the access token
+sed -i "s/^QLEVER_ACCESS_TOKEN=.*/QLEVER_ACCESS_TOKEN=$(openssl rand -hex 32)/" docker/.env
+$EDITOR docker/.env                         # SOPHOX_HOST, ACME_EMAIL, SOPHOX_DATA; SOPHOX_UID/GID: id -u, id -g
+export COMPOSE_FILE=docker/compose.yml COMPOSE_ENV_FILES=docker/qlever.env,docker/.env
+
+docker compose config --quiet && echo config ok
+docker compose up -d --build               # without the updater
+docker compose ps                          # qlever is "healthy" once the index is loaded; allow a few minutes for the planet
+docker compose logs -f qlever
+```
+
+DNS for `SOPHOX_HOST` must point to the server, and ports 80 and 443 must be reachable, for Let's Encrypt. To rehearse without touching the production certificate limits, set `ACME_CA_SERVER` to the staging URL in `docker/.env` (see the comments there).
+
+Start the updater too, once step 4 is done and `osm2rdf update` exists **[needs updater]**:
+
+```bash
+docker compose --profile updater up -d --build
+docker compose logs -f osm2rdf-update
+```
+
+Start everything at boot: copy `docker/systemd/sophox.service` to `/etc/systemd/system/`, fix `WorkingDirectory`, add `--profile updater` as that file says, then `systemctl enable --now sophox.service`. Each boot then runs `docker compose up -d --build`, which rebuilds only what changed.
+
+## 7. Check it
+
+```bash
+HOST=https://your.sophox.host
+curl -s "$HOST/sparql" -H 'Accept: text/tab-separated-values' \
+  --data-urlencode 'query=SELECT ?d { <https://www.openstreetmap.org> schema:dateModified ?d }'
+```
+
+The answer is the time of the data: the planet file's timestamp after the import, then the last applied minutely diff. (The proxy adds missing `PREFIX` lines, so `schema:` works without a declaration.)
+
+More checks:
+
+```bash
+curl -s "$HOST/sparql" -H 'Accept: text/tab-separated-values' \
+  --data-urlencode 'query=SELECT ?s WHERE { ?s osmt:amenity "cafe" } LIMIT 5'
+curl -s -o /dev/null -w '%{http_code}\n' "$HOST/sparql" --data-urlencode 'update=CLEAR ALL'   # 403: the proxy is read-only
+curl -sI "$HOST/" | head -1                                                                   # the GUI: 200
+docker compose exec -T qlever curl -s 'http://localhost:7001/?cmd=stats'                       # triple counts
+```
+
+Free the disk once all of this works:
+
+```bash
+rm -r $SOPHOX_DATA/ttl $SOPHOX_DATA/cache $SOPHOX_DATA/planet/planet-latest.osm.pbf
+```
+
+(Keep the PBF if you want to re-run `init-state` later.)
+
+## 8. Weekly index rebuild
+
+Updates sit in a delta that QLever merges into every query; the delta grows by the minute. `rebuild-index` folds it into the main index.
+
+```bash
+sudo cp docker/systemd/sophox-rebuild-index.{service,timer} /etc/systemd/system/
+sudoedit /etc/systemd/system/sophox-rebuild-index.service     # WorkingDirectory and ExecStart: the repo path
+sudo systemctl daemon-reload
+sudo systemctl enable --now sophox-rebuild-index.timer
+systemctl list-timers sophox-rebuild-index.timer
+sudo systemctl start sophox-rebuild-index.service             # run once by hand; follow with journalctl -fu sophox-rebuild-index
+```
+
+`scripts/rebuild-index.sh` asks the server to rebuild through `cmd=rebuild-index` (the token is read by python inside the container, so it is in no command line the script starts; see "Access token" below). With the pinned QLever the server does all the work itself: it writes the new index next to the old one, moves it into place and switches over in-process. The old index is deleted afterwards (`QLEVER_KEEP_PREVIOUS_INDEX=none`; set it to `most-recent-only` in `docker/.env` to keep one for rollback if there is disk). Queries and updates keep working throughout; there is no restart. The script then checks a query works and the delta is empty (`--restart` restarts the container as well). Updates that arrive while the rebuild runs are not lost; they are in the next delta.
+
+The script waits up to 15 minutes (`WAIT_SECONDS`) for QLever to answer, so a timer firing right after a boot does not give up while the index loads. It fails, with a message and a non-zero exit status, when QLever cannot be reached, when the answers are not what it expects, or when disk is short. A leftover `rebuild.*.tmp` directory from an interrupted rebuild stops it too; delete that directory or run it with `--clean`. Nothing sends an alert on failure: after a timer run check `systemctl status sophox-rebuild-index` and `journalctl -u sophox-rebuild-index`.
+
+## Access token
+
+`QLEVER_ACCESS_TOKEN` in `docker/.env` (mode 600) gates updates and admin commands. `osm2rdf update` and the rebuild script read it from the environment. `qlever-server`, however, only accepts it as `-a TOKEN`, so it is in that process's command line: visible in `docker inspect qlever` and, via `/proc`, to every local user on the host. QLever itself is not published, and the public proxy refuses updates and admin commands, so the exposure is to people with a shell on the server. Mount `/proc` with `hidepid=2` (`/etc/fstab`: `proc /proc proc defaults,hidepid=2 0 0`, then `mount -o remount /proc`) and keep the `docker` group to administrators.
+
+## If something goes wrong
+
+- `qlever` is unhealthy for a long time: `docker compose logs qlever`. Loading a planet index takes minutes (longer from a cold disk); the healthcheck `start_period` allows 30 minutes.
+- The index build is killed: lower `STXXL_MEMORY` or `TRIPLES_PER_BATCH` (`dmesg | grep -i oom`).
+- `ERROR opening file "/dev/fd/N"`: the inputs must be written inline in the command (that is what the script does). A `<(...)` stored in a bash array is closed before use.
+- Too many files: `Too many files; rerun osm2rdf parse with a bigger --max-file-size`.
+- The rebuild script says `Leftover directory from an interrupted rebuild`: `scripts/rebuild-index.sh --clean`.
+- A rebuild fails or is interrupted: read `sophox.rebuild-index-log.txt` in the index directory and the qlever log. Leftover `rebuild.*.tmp` directories there can be deleted when no rebuild is running.
+
+## How this was verified
+
+On this branch, in Docker with the pinned QLever image:
+
+- `osm2rdf parse --max-file-size 1` of Liechtenstein gives 22 files, each with its own prefix block; `scripts/build-index.sh` reads all 22 as separate parallel inputs ("Processing triples from 22 input streams") and builds an index of 747,727 triples. New York City, 29 files: 18,489,348 triples. `just e2e` and `scripts/e2e.sh <file>` use the same script.
+- For comparison, `zcat ttl/*.ttl.gz | qlever-index -f - -p true` also gave identical triple counts on both. That works only because every file repeats the same prefixes; it is outside what the QLever documentation promises, so it is not used.
+- The rebuild: insert a triple with the token, run `scripts/rebuild-index.sh`, then restart the container. The triple is still there, the delta is 0 inserted and 0 deleted, and 40 updates sent while a rebuild ran were all kept.
+- Not run: the planet itself, and `init-state` and `update`, which don't exist yet.

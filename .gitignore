@@ -63,3 +63,4 @@ pywikibot.lwp
 *.ttl.gz
 *.cache
 **/*.rs.bk
+/docker/.env

@@ -30,20 +30,21 @@ docker build -q -f "$ROOT/docker/rust.Dockerfile" --target sparql-proxy -t sopho
 
 echo "== Converting $PBF"
 mkdir -p "$WORK/ttl" "$WORK/ttl2" "$WORK/index"
-"$ROOT/target/release/osm2rdf" parse --node-store memory "$PBF" "$WORK/ttl"
+"$ROOT/target/release/osm2rdf" parse --node-store memory --max-file-size "${E2E_MAX_FILE_SIZE:-1}" "$PBF" "$WORK/ttl"
 if [[ -n "$GEOMETRY_PBF" ]]; then
   "$ROOT/target/release/osm2rdf" parse --node-store memory "$GEOMETRY_PBF" "$WORK/ttl2"
+  # Its files have the same names as the first's: move them, renamed, to the one directory build-index.sh reads
+  for f in "$WORK/ttl2"/*.ttl.gz; do mv "$f" "$WORK/ttl/geometry-$(basename "$f")"; done
 fi
 
-echo "== Indexing"
-docker run --rm -u "$(id -u):$(id -g)" -v "$WORK:/data" -w /data "$QLEVER_IMAGE" -c \
-  "{ zcat ttl/*.ttl.gz; zcat ttl2/*.ttl.gz | grep -v '^@prefix'; } | qlever-index -i index/sophox -F ttl -f - -p true --vocabulary-type on-disk-compressed-geo-split \
-   > index/build.log 2>&1 || { tail -30 index/build.log; exit 1; }"
+echo "== Indexing $(ls "$WORK/ttl" | wc -l) file(s), the way docs/planet-import.md does"
+QUIET=1 STXXL_MEMORY=1G PARSER_BUFFER_SIZE=10M TRIPLES_PER_BATCH=100000 \
+  "$ROOT/scripts/build-index.sh" "$WORK/ttl" "$WORK/index"
 
 echo "== Starting QLever and sparql-proxy"
 docker network create "$NET" >/dev/null
-docker run -d --name "$NET-qlever" --network "$NET" -u "$(id -u):$(id -g)" -v "$WORK:/data" -w /data "$QLEVER_IMAGE" \
-  -c "qlever-server -i index/sophox -p 7001 -j 2 -m 1G -a $TOKEN --persist-updates" >/dev/null
+docker run -d --name "$NET-qlever" --network "$NET" -u "$(id -u):$(id -g)" -v "$WORK/index:/data" -w /data "$QLEVER_IMAGE" \
+  -c "qlever-server -i sophox -p 7001 -j 2 -m 1G -a $TOKEN --persist-updates" >/dev/null
 docker run -d --name "$NET-proxy" --network "$NET" -p "127.0.0.1:$PORT:8080" \
   -e "QLEVER_URL=http://$NET-qlever:7001/" sophox/sparql-proxy:e2e >/dev/null
 

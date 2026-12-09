@@ -1,0 +1,11 @@
+[Unit]
+Description=Weekly Sophox QLever index rebuild
+
+[Timer]
+# Sunday 03:00 UTC, the quietest hour. If the server was off then, run at the next boot.
+OnCalendar=Sun *-*-* 03:00:00 UTC
+Persistent=true
+RandomizedDelaySec=15min
+
+[Install]
+WantedBy=timers.target
