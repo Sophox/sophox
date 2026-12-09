@@ -211,7 +211,7 @@ The script waits up to 15 minutes (`WAIT_SECONDS`) for QLever to answer, so a ti
 
 ## If something goes wrong
 
-- `qlever` is unhealthy for a long time: `docker compose logs qlever`. Loading a planet index takes minutes, and `start_period` allows 10.
+- `qlever` is unhealthy for a long time: `docker compose logs qlever`. Loading a planet index takes minutes (longer from a cold disk); the healthcheck `start_period` allows 30 minutes.
 - The index build is killed: lower `STXXL_MEMORY` or `TRIPLES_PER_BATCH` (`dmesg | grep -i oom`).
 - `ERROR opening file "/dev/fd/N"`: the inputs must be written inline in the command (that is what the script does). A `<(...)` stored in a bash array is closed before use.
 - Too many files: `Too many files; rerun osm2rdf parse with a bigger --max-file-size`.
