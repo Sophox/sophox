@@ -39,13 +39,17 @@ enough to sort in memory.
 
 ## Relation to the Python importer
 
+`tests/fixtures/osm2rdf/src/sophox.osm` is a tiny extract that uses every encoding rule. CI converts it (as
+`dense_sophox.osm.pbf`) and compares the result two ways: with the insta snapshot of the expected TTL, and statement for
+statement with `tests/fixtures/osm2rdf/python/dense_sophox.ttl`, the Python importer's output for the same file (made with
+pyosmium 3.2 and shapely 1.7, with `--add-rel-loc=false`, since Python adds relation locations later). `osmm:loc:error`
+texts are the ones production Blazegraph holds, such as
+`need at least two points for linestring (way_id=123) (RuntimeError)`.
+
 The output follows `osm2rdf/osmutils.py`, `RdfHandler.py` and `RdfFileHandler.py` of Sophox, with these differences:
 
 * A trailing newline in a tag value, which Python's `$` accepts, makes no difference here: a value of `Q42\n` is a string,
   not `wd:Q42`, and a key ending in a newline is a `osmm:badkey`.
-* `osmm:loc:error` words come from libosmium and pybind11, which could not be run to check them: a missing node gives
-  `invalid location (ValueError)` and a way of fewer than two different points gives
-  `geometry error: need at least two points for linestring (RuntimeError)`.
 * Output files are written by several threads and the objects in them come in no particular order, where Python
   keeps the file's order within each batch. The trailing `schema:dateModified` is the latest time among the files
   written so far, so with several writers it can differ from run to run.

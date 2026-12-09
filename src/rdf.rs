@@ -55,7 +55,7 @@ pub fn date_modified_trailer(milli_timestamp: i64) -> Option<String> {
     ))
 }
 
-/// Why a way has no `osmm:loc`, as the Python importer's `loc_err` words it: the error's message and its Python type.
+/// Why a way has no `osmm:loc`, worded as the Python importer (pyosmium + shapely) words it in production.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LocError {
     /// A node of the way has no location.
@@ -65,11 +65,11 @@ pub enum LocError {
 }
 
 impl LocError {
-    fn message(self) -> &'static str {
+    fn message(self, way_id: i64) -> String {
         match self {
-            LocError::InvalidLocation => "invalid location (ValueError)",
+            LocError::InvalidLocation => "invalid location (InvalidLocationError)".to_string(),
             LocError::TooFewPoints => {
-                "geometry error: need at least two points for linestring (RuntimeError)"
+                format!("need at least two points for linestring (way_id={way_id}) (RuntimeError)")
             }
         }
     }
@@ -102,6 +102,7 @@ pub fn node<'t>(
 
 /// The statements of a way. `loc` is the point on the way, or why there is none.
 pub fn way<'t>(
+    id: i64,
     tags: impl Iterator<Item = (&'t str, &'t str)>,
     is_closed: bool,
     loc: Option<Result<LatLon, LocError>>,
@@ -118,7 +119,7 @@ pub fn way<'t>(
                 lon: p.lon,
             },
         ),
-        Some(Err(e)) => value.add_value("osmm:loc:error", XsdStr(e.message())),
+        Some(Err(e)) => value.add_value("osmm:loc:error", XsdStr(&e.message(id))),
         None => {}
     }
     value.finalize(Element::Way, info)
@@ -208,7 +209,8 @@ mod tests {
     #[test]
     fn ways() {
         let loc = LatLon { lat: 2.0, lon: 1.0 };
-        let way = |is_closed, loc| way([("highway", "x")].into_iter(), is_closed, loc, &INFO).buf;
+        let way =
+            |is_closed, loc| way(7, [("highway", "x")].into_iter(), is_closed, loc, &INFO).buf;
         let tail = META.replace("\"n\"", "\"w\"");
         assert_eq!(
             way(true, Some(Ok(loc))),
@@ -219,13 +221,13 @@ mod tests {
         assert_eq!(
             way(false, Some(Err(LocError::InvalidLocation))),
             format!(
-                "osmt:highway \"x\";\nosmm:isClosed \"false\"^^xsd:boolean;\nosmm:loc:error \"invalid location (ValueError)\";\n{tail}"
+                "osmt:highway \"x\";\nosmm:isClosed \"false\"^^xsd:boolean;\nosmm:loc:error \"invalid location (InvalidLocationError)\";\n{tail}"
             )
         );
         assert_eq!(
             way(false, Some(Err(LocError::TooFewPoints))),
             format!(
-                "osmt:highway \"x\";\nosmm:isClosed \"false\"^^xsd:boolean;\nosmm:loc:error \"geometry error: need at least two points for linestring (RuntimeError)\";\n{tail}"
+                "osmt:highway \"x\";\nosmm:isClosed \"false\"^^xsd:boolean;\nosmm:loc:error \"need at least two points for linestring (way_id=7) (RuntimeError)\";\n{tail}"
             )
         );
         // no location asked for

@@ -79,14 +79,13 @@ fn fixture(name: &str) -> PathBuf {
         .join(name)
 }
 
-#[test]
-fn generate_ttl() {
+/// Converts a fixture with the `osm2rdf parse` command, and returns each output file's name and its decompressed content.
+fn convert_to_ttl(name: &str, extra_args: &[&str]) -> Vec<(String, String)> {
     let temp_dir = TempDir::new().unwrap();
     let temp_dir_path = temp_dir.path();
-    let test_file = fixture("osm2rdf/dense_test1.osm.pbf");
+    let test_file = fixture(name);
 
-    // Parse a test file, generating output files in the temp directory
-    parser::parse(Args::parse_from([
+    let mut args = vec![
         "osm2rdf",
         "parse",
         test_file.to_str().unwrap(),
@@ -95,21 +94,76 @@ fn generate_ttl() {
         "0",
         "--node-store",
         "memory",
-    ]))
-    .unwrap();
+    ];
+    args.extend_from_slice(extra_args);
+    parser::parse(Args::parse_from(args)).unwrap();
 
     let mut files: Vec<_> = fs::read_dir(temp_dir_path)
         .unwrap()
         .map(|e| e.unwrap().path())
         .collect();
     files.sort();
-    for file in files {
-        let mut content = String::new();
-        GzDecoder::new(fs::File::open(&file).unwrap())
-            .read_to_string(&mut content)
-            .unwrap();
-        insta::with_settings!({ snapshot_suffix => file.file_name().unwrap().to_str().unwrap().to_string() }, {
-            insta::assert_snapshot!(content);
-        });
+    files
+        .into_iter()
+        .map(|file| {
+            let mut content = String::new();
+            GzDecoder::new(fs::File::open(&file).unwrap())
+                .read_to_string(&mut content)
+                .unwrap();
+            (
+                file.file_name().unwrap().to_str().unwrap().to_string(),
+                content,
+            )
+        })
+        .collect()
+}
+
+/// The expected TTL of every `osm2rdf` fixture extract, as insta snapshots.
+#[test]
+fn generate_ttl() {
+    for name in ["dense_test1.osm.pbf", "dense_sophox.osm.pbf"] {
+        let stem = name
+            .trim_end_matches(".osm.pbf")
+            .trim_start_matches("dense_");
+        for (file, content) in convert_to_ttl(&format!("osm2rdf/{name}"), &[]) {
+            // test1 keeps its original snapshot name
+            let suffix = if stem == "test1" {
+                file
+            } else {
+                format!("{stem}__{file}")
+            };
+            insta::with_settings!({ snapshot_suffix => suffix }, {
+                insta::assert_snapshot!(content);
+            });
+        }
     }
+}
+
+/// Splits TTL into its prefix header and a map from each subject to its statements, ignoring object order in a file.
+fn ttl_blocks(ttl: &str) -> (String, std::collections::BTreeMap<String, Vec<String>>) {
+    let (header, body) = ttl.split_once("\n\n").unwrap();
+    let mut blocks = std::collections::BTreeMap::new();
+    for block in body.split("\n\n").map(str::trim).filter(|b| !b.is_empty()) {
+        let mut lines = block.lines().map(str::to_string);
+        let subject = lines.next().unwrap();
+        assert!(
+            blocks.insert(subject.clone(), lines.collect()).is_none(),
+            "duplicate subject {subject}"
+        );
+    }
+    (header.to_string(), blocks)
+}
+
+/// The Python importer is the spec: without relation locations, which Python adds later, the output must be the same.
+#[test]
+fn same_as_python_importer() {
+    let rust: String = convert_to_ttl("osm2rdf/dense_sophox.osm.pbf", &["--add-rel-loc=false"])
+        .into_iter()
+        .map(|(_, content)| content)
+        .collect();
+    let python = fs::read_to_string(fixture("osm2rdf/python/dense_sophox.ttl")).unwrap();
+    let (rust_header, rust_blocks) = ttl_blocks(&rust);
+    let (python_header, python_blocks) = ttl_blocks(&python);
+    assert_eq!(rust_header, python_header);
+    assert_eq!(rust_blocks, python_blocks);
 }

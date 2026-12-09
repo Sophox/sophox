@@ -241,7 +241,7 @@ fn convert_block<R: osmflow::nodes::NodeReader>(
         if let Some(Err(_)) = written {
             stats.way_loc_errors += 1;
         }
-        let val = rdf::way(way.tags(), geom::is_closed(&way), written, &info);
+        let val = rdf::way(way.id(), way.tags(), geom::is_closed(&way), written, &info);
         stats.added_ways += 1;
         out.push(statement(Element::Way, way.id(), &info, val));
     }

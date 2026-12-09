@@ -1,0 +1,110 @@
+---
+source: tests/parser.rs
+expression: content
+---
+@prefix wd: <http://www.wikidata.org/entity/> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix geo: <http://www.opengis.net/ont/geosparql#> .
+@prefix schema: <http://schema.org/> .
+@prefix osmroot: <https://www.openstreetmap.org> .
+@prefix osmnode: <https://www.openstreetmap.org/node/> .
+@prefix osmway: <https://www.openstreetmap.org/way/> .
+@prefix osmrel: <https://www.openstreetmap.org/relation/> .
+@prefix osmt: <https://wiki.openstreetmap.org/wiki/Key:> .
+@prefix osmm: <https://www.openstreetmap.org/meta/> .
+
+osmnode:6
+osmm:type "n";
+osmm:version "2"^^xsd:integer;
+osmm:user "bob";
+osmm:timestamp "2021-06-07T08:09:10Z"^^xsd:dateTime;
+osmm:changeset "101"^^xsd:integer.
+
+osmnode:7
+osmt:name "Tour Eiffel";
+osmt:name:ja "エッフェル塔";
+osmt:note "quote \" backslash \\ tab\temoji 🗼";
+osmt:wikidata wd:Q243;
+osmt:subject:wikidata wd:Q1,wd:Q2;
+osmt:brand:wikidata "Q1; Q2";
+osmt:not:wikidata "Q0";
+osmt:wikipedia <https://fr.wikipedia.org/wiki/Tour_Eiffel>;
+osmt:name:wikipedia <https://en.wikipedia.org/wiki/Eiffel_Tower_(Paris)/History%3F>;
+osmt:bad:wikipedia "no language prefix";
+osmm:badkey "bad key";
+osmm:badkey "-leading-dash";
+osmm:loc "Point(2.2945 48.8584)"^^geo:wktLiteral;
+osmm:type "n";
+osmm:version "3"^^xsd:integer;
+osmm:user "Zoë 🗺";
+osmm:timestamp "2022-12-31T23:59:59Z"^^xsd:dateTime;
+osmm:changeset "102"^^xsd:integer.
+
+osmway:10
+osmt:highway "residential";
+osmm:isClosed "false"^^xsd:boolean;
+osmm:loc "Point(20.5 10.0)"^^geo:wktLiteral;
+osmm:type "w";
+osmm:version "1"^^xsd:integer;
+osmm:user "alice";
+osmm:timestamp "2020-02-03T04:05:06Z"^^xsd:dateTime;
+osmm:changeset "100"^^xsd:integer.
+
+osmway:11
+osmt:building "yes";
+osmm:isClosed "true"^^xsd:boolean;
+osmm:loc "Point(20.5 10.0)"^^geo:wktLiteral;
+osmm:type "w";
+osmm:version "1"^^xsd:integer;
+osmm:user "alice";
+osmm:timestamp "2020-02-03T04:05:06Z"^^xsd:dateTime;
+osmm:changeset "100"^^xsd:integer.
+
+osmway:12
+osmt:highway "path";
+osmm:isClosed "false"^^xsd:boolean;
+osmm:loc:error "invalid location (InvalidLocationError)";
+osmm:type "w";
+osmm:version "1"^^xsd:integer;
+osmm:user "alice";
+osmm:timestamp "2020-02-03T04:05:06Z"^^xsd:dateTime;
+osmm:changeset "100"^^xsd:integer.
+
+osmrel:20
+osmt:type "multipolygon";
+osmt:landuse "grass";
+osmm:has osmway:11;
+osmway:11 "outer";
+osmm:has osmnode:5;
+osmnode:5 "";
+osmm:loc "Point(85.85465 -11.9344)"^^geo:wktLiteral;
+osmm:type "r";
+osmm:version "1"^^xsd:integer;
+osmm:user "alice";
+osmm:timestamp "2020-02-03T04:05:06Z"^^xsd:dateTime;
+osmm:changeset "100"^^xsd:integer.
+
+osmrel:21
+osmt:type "route_master";
+osmm:has osmrel:20;
+osmrel:20 "route";
+osmm:has osmway:10;
+osmway:10 "";
+osmm:type "r";
+osmm:version "1"^^xsd:integer;
+osmm:user "alice";
+osmm:timestamp "2020-02-03T04:05:06Z"^^xsd:dateTime;
+osmm:changeset "100"^^xsd:integer.
+
+osmrel:22
+osmt:type "site";
+osmm:has osmnode:998;
+osmnode:998 "entrance";
+osmm:type "r";
+osmm:version "1"^^xsd:integer;
+osmm:user "alice";
+osmm:timestamp "2020-02-03T04:05:06Z"^^xsd:dateTime;
+osmm:changeset "100"^^xsd:integer.
+
+
+osmroot: schema:dateModified "2022-12-31T23:59:59Z"^^xsd:dateTime .

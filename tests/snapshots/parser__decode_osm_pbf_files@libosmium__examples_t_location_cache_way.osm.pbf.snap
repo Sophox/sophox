@@ -11,7 +11,7 @@ input_file: tests/fixtures/libosmium/examples_t_location_cache_way.osm.pbf
         val: indoc! {r#"
             osmt:highway "primary";
             osmm:isClosed "false"^^xsd:boolean;
-            osmm:loc:error "invalid location (ValueError)";
+            osmm:loc:error "invalid location (InvalidLocationError)";
             osmm:type "w";
             osmm:version "1"^^xsd:integer;
             osmm:user "test";
