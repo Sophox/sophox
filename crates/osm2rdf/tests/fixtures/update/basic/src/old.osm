@@ -1,5 +1,5 @@
 <?xml version='1.0' encoding='UTF-8'?>
-<!-- The data `osm2rdf init-state` and the index start from in scripts/e2e.sh, and what replication/000/000/002.osc turns it into: new.osm.
+<!-- The data `osm2rdf init-state` and the index start from in scripts/e2e.sh, and what replication/000/000/002.osc turns it into, which `just gen-pbf` makes new.osm.pbf of.
      Squares: 1-4 (big) and 5-8 (small, inside it). Way 100 is a building around the big one, way 101 the small one,
      and relation 200 a multipolygon of them. Way 102 is a line, relation 202 a collection of it and the bakery (11),
      and relation 203 two shops. Way 104, relation 205 and node 12 are deleted by the update. -->

@@ -1,0 +1,1 @@
+<osmChange version="0.6" generator="t"><modify><node id="100" version="3" timestamp="2021-02-15T10:00:00Z" uid="2" user="bob" changeset="300" lat="10" lon="9.99"/><node id="110" version="3" timestamp="2021-02-15T10:00:00Z" uid="2" user="bob" changeset="300" lat="11" lon="9.99"/></modify></osmChange>

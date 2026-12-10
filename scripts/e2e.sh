@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # End-to-end test: convert an OSM file with osm2rdf, index it in QLever, serve it through sparql-proxy, and query it.
-# Then, for the updater: apply a replication diff to an index of the "old" update fixture with `osm2rdf update`, and
-# check that QLever has exactly the triples of an index of the "new" fixture.
+# Then, for the updater: apply the replication diffs of each tests/fixtures/update scenario to an index of its old PBF
+# with `osm2rdf update`, and check that QLever has exactly the triples of an index of its new PBF.
 # Usage: scripts/e2e.sh [file.osm.pbf]   (default: the tiny Sophox fixture, and a fixture with geometries)
 # Needs Docker. The QLever image is pinned in docker/qlever.env.
 set -euo pipefail
@@ -29,9 +29,11 @@ cleanup() {
 trap cleanup EXIT
 
 echo "== Building"
-cargo build --release --locked --bins --manifest-path "$ROOT/Cargo.toml"
-# The image of the binary just built, not docker/rust.Dockerfile's build: that cannot reach osmflow-state, a path
-# dependency outside this repository, until it is published (see docs/planet-import.md)
+# Not --locked: Cargo.lock is not committed with the local osmflow-state patch of .cargo/config.toml (docs/planet-import.md).
+# Temporary until osmflow-state is published.
+cargo build --release --bins --manifest-path "$ROOT/Cargo.toml"
+# The image of the binary just built, not docker/rust.Dockerfile's build: that cannot get osmflow-state until it is
+# published (see docs/planet-import.md). Temporary.
 mkdir -p "$WORK/proxy"
 cp "$ROOT/target/release/sparql-proxy" "$WORK/proxy/"
 docker build -q -t sophox/sparql-proxy:e2e -f - "$WORK/proxy" >/dev/null <<'DOCKERFILE'
@@ -170,45 +172,57 @@ expect "inserted geometry joins spatially" \
   '<https://www.openstreetmap.org/node/7>'
 
 echo "== Replication updates"
-# The old fixture is indexed and brought up to date by `osm2rdf update` from a replication directory; the new fixture,
-# which is the old one with the changes of the diff made, is indexed directly. QLever must end up with the same triples.
-for version in old new; do
-  mkdir -p "$WORK/ttl-$version"
-  "$OSM2RDF" parse --node-store memory "$UPDATE_FIXTURES/$version.osm.pbf" "$WORK/ttl-$version"
-  build_index "$version" "$WORK/ttl-$version"
-  start_qlever "$version" "$((PORT + $([[ $version == old ]] && echo 1 || echo 2)))"
-done
+# Each scenario of tests/fixtures/update has an old PBF and a new one, which is the old with the replication diffs applied.
+# The PBFs have no sequence in their header: the old is of the first diff, which the replication has as a state only.
+# The old is indexed and brought up to date by `osm2rdf init-state` and `osm2rdf update` from the scenario's replication
+# directory; the new is indexed directly. QLever must end up with the same triples, except for the marker of what
+# `update` applied, which only the updated index has: it is checked on its own.
+# --max-diffs of 1 makes each diff a batch of its own, as a run with more diffs than that would.
 OLD_URL="http://127.0.0.1:$((PORT + 1))/"
 NEW_URL="http://127.0.0.1:$((PORT + 2))/"
-wait_for "$OLD_URL"
-wait_for "$NEW_URL"
-# The diff is checked in as text; the state of sequence 1 is the old fixture, and sequence 2 is the diff
-cp -r "$UPDATE_FIXTURES/replication" "$WORK/replication"
-gzip "$WORK/replication/000/000/002.osc"
+MARKER_IRI='<https://www.openstreetmap.org/meta/applied>'
 
-triples() { # url: every triple, sorted. Turtle prints a subject's triples together, N-Triples one on each line.
-  curl -sf -H 'Accept: application/n-triples' --data-urlencode 'query=CONSTRUCT { ?s ?p ?o } WHERE { ?s ?p ?o }' "$1" | sort
+triples() { # url: every triple but the marker, sorted. Turtle prints a subject's triples together, N-Triples one each.
+  curl -sf -H 'Accept: application/n-triples' --data-urlencode 'query=CONSTRUCT { ?s ?p ?o } WHERE { ?s ?p ?o }' "$1" |
+    grep -vF "$MARKER_IRI" | sort
 }
-update_old() { # state dir: applies the diff to QLever, as `osm2rdf update` does in production
-  "$OSM2RDF" init-state --state-dir "$1" --replication-dir "$WORK/replication" --sequence 1 "$UPDATE_FIXTURES/old.osm.pbf" >/dev/null
-  QLEVER_ACCESS_TOKEN="$TOKEN" "$OSM2RDF" update --once --state-dir "$1" --replication-dir "$WORK/replication" \
-    --sparql-url "$OLD_URL" --access-token-env QLEVER_ACCESS_TOKEN
-}
-same_triples() { # name
-  triples "$NEW_URL" >"$WORK/new.nt"
+scenario() { # name, --max-diffs
+  local dir="$UPDATE_FIXTURES/$1" version
+  for version in old new; do
+    mkdir -p "$WORK/$1-ttl-$version" "$WORK/$1-$version"
+    "$OSM2RDF" parse --node-store memory "$dir/$version.osm.pbf" "$WORK/$1-ttl-$version"
+    build_index "$1-$version" "$WORK/$1-ttl-$version"
+    start_qlever "$1-$version" "$((PORT + $([[ $version == old ]] && echo 1 || echo 2)))"
+  done
+  wait_for "$OLD_URL"
+  wait_for "$NEW_URL"
+  # Replication servers serve gzipped diffs; the fixtures keep them as text
+  cp -r "$dir/replication" "$WORK/$1-replication"
+  gzip "$WORK/$1-replication"/000/000/*.osc
+
+  triples "$OLD_URL" >"$WORK/before.nt"
+  "$OSM2RDF" init-state --state-dir "$WORK/$1-state" --replication-url "$WORK/$1-replication" --sequence 1 "$dir/old.osm.pbf" >/dev/null
+  QLEVER_ACCESS_TOKEN="$TOKEN" "$OSM2RDF" update --once --max-diffs "$2" --state-dir "$WORK/$1-state" \
+    --replication-url "$WORK/$1-replication" --sparql-url "$OLD_URL" --access-token-env QLEVER_ACCESS_TOKEN >/dev/null
+
   triples "$OLD_URL" >"$WORK/old.nt"
+  triples "$NEW_URL" >"$WORK/new.nt"
+  if cmp -s "$WORK/before.nt" "$WORK/old.nt"; then echo "FAIL $1: the update changed nothing"; FAILED=1; fi
   if [[ -s "$WORK/new.nt" ]] && diff -u "$WORK/new.nt" "$WORK/old.nt"; then
-    echo "ok   $1 ($(wc -l <"$WORK/new.nt") triples)"
+    echo "ok   $1: the updated index has the triples of the new one ($(wc -l <"$WORK/new.nt") triples)"
   else
-    echo "FAIL $1"; FAILED=1
+    echo "FAIL $1: the updated index differs from the new one"; FAILED=1
   fi
-}
+  local marker
+  marker="$(curl -sf -H 'Accept: text/tab-separated-values' \
+    --data-urlencode "query=SELECT ?m WHERE { <https://www.openstreetmap.org> $MARKER_IRI ?m }" "$OLD_URL" | tail -n +2)"
+  if [[ "$marker" =~ ^\"-?[0-9]+:[0-9]+\"$ ]]; then echo "ok   $1: the marker is $marker"; else echo "FAIL $1: marker '$marker'"; FAILED=1; fi
 
-triples "$OLD_URL" >"$WORK/before.nt"
-update_old "$WORK/state"
-if cmp -s "$WORK/before.nt" <(triples "$OLD_URL"); then echo "FAIL the update changed nothing"; FAILED=1; fi
-same_triples "the updated index has the triples of the new fixture"
-# Not checked: the same batch sent again, as after a crash. The requests only replace statements by subject, so the
-# triples should not change, but the pinned QLever then brings back triples deleted before (see QleverSink).
+  docker rm -f "$NET-$1-old" "$NET-$1-new" >/dev/null
+}
+# The sequence scenario has a batch for each of its diffs, the others one batch
+scenario basic 60
+scenario special 60
+scenario sequence 1
 
 exit $FAILED

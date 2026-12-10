@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<osmChange version="0.6" generator="t">
+<create>
+<node id="34" version="2" timestamp="2021-01-15T10:00:00Z" uid="2" user="bob" changeset="200" lat="20" lon="20.4"><tag k="name" v="q&quot;uote back\slash nl&#10;nl tab&#9;tab cr&#13;cr uni\u0041x \n emoji&#x1F600;"/><tag k="a_b-c:d" v="x"/><tag k="wikipedia" v="en:Foo Bar&gt;x &amp; &quot;y&quot; \ #z %41 {x} |"/><tag k="wikipedia:de" v="de:&#xC4; &#xF6; &#x1F600; a&lt;b"/><tag k="wikidata" v="Q1;Q2"/><tag k="brand:wikidata" v="Q5"/><tag k="note" v="\U0001F600 and \\u0041 and a lone backslash at the end \"/></node>
+<node id="998" version="2" timestamp="2021-01-15T10:00:00Z" uid="2" user="bob" changeset="200" lat="32" lon="32.1"></node>
+</create>
+<modify>
+<way id="110" version="2" timestamp="2021-01-15T10:00:00Z" uid="2" user="bob" changeset="200"><tag k="highway" v="pedestrian"/><tag k="area" v="yes"/><nd ref="100"/><nd ref="101"/><nd ref="102"/><nd ref="103"/><nd ref="100"/></way>
+<way id="111" version="2" timestamp="2021-01-15T10:00:00Z" uid="2" user="bob" changeset="200"><tag k="name" v="x"/><nd ref="110"/><nd ref="111"/><nd ref="112"/><nd ref="113"/><nd ref="110"/></way>
+<way id="113" version="2" timestamp="2021-01-15T10:00:00Z" uid="2" user="bob" changeset="200"><tag k="building" v="yes"/><tag k="name" v="changed"/><nd ref="130"/><nd ref="131"/><nd ref="132"/><nd ref="133"/><nd ref="130"/></way>
+<node id="121" version="2" timestamp="2021-01-15T10:00:00Z" uid="2" user="bob" changeset="200" lat="10.2" lon="10.05"></node>
+<node id="131" version="2" timestamp="2021-01-15T10:00:00Z" uid="2" user="bob" changeset="200" lat="10.3" lon="10.02"></node>
+<node id="30" version="2" timestamp="2021-01-15T10:00:00Z" uid="2" user="bob" changeset="200" lat="20" lon="20"></node>
+<node id="31" version="2" timestamp="2021-01-15T10:00:00Z" uid="2" user="bob" changeset="200" lat="20" lon="20.1"><tag k="shop" v="b"/></node>
+<node id="33" version="2" timestamp="2021-01-15T10:00:00Z" uid="2" user="bob" changeset="200" lat="20" lon="20.31"></node>
+<node id="35" version="2" timestamp="2021-01-15T10:00:00Z" uid="2" user="bob" changeset="200" lat="20" lon="20.5"><tag k="name" v="plain"/></node>
+<node id="51" version="2" timestamp="2021-01-15T10:00:00Z" uid="2" user="bob" changeset="200" lat="30" lon="30.1"></node>
+<node id="53" version="2" timestamp="2021-01-15T10:00:00Z" uid="2" user="bob" changeset="200" lat="31" lon="31"></node>
+<relation id="300" version="2" timestamp="2021-01-15T10:00:00Z" uid="2" user="bob" changeset="200"><tag k="type" v="route"/><member type="way" ref="112" role="r2"/><member type="node" ref="36" role=""/><member type="way" ref="140" role=""/></relation>
+<relation id="305" version="2" timestamp="2021-01-15T10:00:00Z" uid="2" user="bob" changeset="200"><tag k="type" v="multipolygon"/><tag k="name" v="n"/><member type="way" ref="113" role="outer"/><member type="node" ref="131" role="x"/></relation>
+<relation id="307" version="2" timestamp="2021-01-15T10:00:00Z" uid="2" user="bob" changeset="200"><tag k="type" v="multipolygon"/><member type="way" ref="110" role="outer"/></relation>
+</modify>
+<delete>
+<node id="32" version="2" timestamp="2021-01-15T10:00:00Z" uid="2" user="bob" changeset="200" lat="20" lon="20.2"></node>
+<node id="55" version="2" timestamp="2021-01-15T10:00:00Z" uid="2" user="bob" changeset="200" lat="33" lon="33"></node>
+<way id="146" version="2" timestamp="2021-01-15T10:00:00Z" uid="2" user="bob" changeset="200"/>
+</delete>
+</osmChange>

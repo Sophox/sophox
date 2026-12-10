@@ -1,0 +1,81 @@
+---
+source: crates/osm2rdf/tests/parser.rs
+expression: sorted(result)
+input_file: crates/osm2rdf/tests/fixtures/update/sequence/old.osm.pbf
+---
+[
+    Statement {
+        elem: Way,
+        id: 110,
+        ts: 1580702706000,
+        val: indoc! {r#"
+            osmt:highway "pedestrian";
+            osmm:isClosed "true"^^xsd:boolean;
+            osmm:loc "Point(10.01 10.0)"^^geo:wktLiteral;
+            geo:hasGeometry <https://www.openstreetmap.org/geom/way/110>;
+            osmm:type "w";
+            osmm:version "1"^^xsd:integer;
+            osmm:user "alice";
+            osmm:timestamp "2020-02-03T04:05:06Z"^^xsd:dateTime;
+            osmm:changeset "100"^^xsd:integer.
+            <https://www.openstreetmap.org/geom/way/110>
+            geo:asWKT "LINESTRING(10 10,10.01 10,10.01 10.01,10 10.01,10 10)"^^geo:wktLiteral.
+        "}#",
+    },
+    Statement {
+        elem: Way,
+        id: 111,
+        ts: 1580702706000,
+        val: indoc! {r#"
+            osmt:building "yes";
+            osmm:isClosed "true"^^xsd:boolean;
+            osmm:loc "Point(10.01 11.0)"^^geo:wktLiteral;
+            geo:hasGeometry <https://www.openstreetmap.org/geom/way/111>;
+            osmm:type "w";
+            osmm:version "1"^^xsd:integer;
+            osmm:user "alice";
+            osmm:timestamp "2020-02-03T04:05:06Z"^^xsd:dateTime;
+            osmm:changeset "100"^^xsd:integer.
+            <https://www.openstreetmap.org/geom/way/111>
+            geo:asWKT "POLYGON((10 11,10.01 11,10.01 11.01,10 11.01,10 11))"^^geo:wktLiteral.
+        "}#",
+    },
+    Statement {
+        elem: Relation,
+        id: 304,
+        ts: 1580702706000,
+        val: indoc! {r#"
+            osmt:type "multipolygon";
+            osmm:has osmway:111;
+            osmway:111 "outer";
+            osmm:loc "Point(10.01 11.0)"^^geo:wktLiteral;
+            geo:hasGeometry <https://www.openstreetmap.org/geom/relation/304>;
+            osmm:type "r";
+            osmm:version "1"^^xsd:integer;
+            osmm:user "alice";
+            osmm:timestamp "2020-02-03T04:05:06Z"^^xsd:dateTime;
+            osmm:changeset "100"^^xsd:integer.
+            <https://www.openstreetmap.org/geom/relation/304>
+            geo:asWKT "POLYGON((10 11.01,10 11,10.01 11,10.01 11.01,10 11.01))"^^geo:wktLiteral.
+        "}#",
+    },
+    Statement {
+        elem: Relation,
+        id: 305,
+        ts: 1580702706000,
+        val: indoc! {r#"
+            osmt:type "route";
+            osmm:has osmway:110;
+            osmway:110 "outer";
+            osmm:loc "Point(10.01 10.0)"^^geo:wktLiteral;
+            geo:hasGeometry <https://www.openstreetmap.org/geom/relation/305>;
+            osmm:type "r";
+            osmm:version "1"^^xsd:integer;
+            osmm:user "alice";
+            osmm:timestamp "2020-02-03T04:05:06Z"^^xsd:dateTime;
+            osmm:changeset "100"^^xsd:integer.
+            <https://www.openstreetmap.org/geom/relation/305>
+            geo:asWKT "GEOMETRYCOLLECTION(LINESTRING(10 10,10.01 10,10.01 10.01,10 10.01,10 10))"^^geo:wktLiteral.
+        "}#",
+    },
+]

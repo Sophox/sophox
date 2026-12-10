@@ -1,0 +1,207 @@
+---
+source: crates/osm2rdf/tests/parser.rs
+expression: sorted(result)
+input_file: crates/osm2rdf/tests/fixtures/update/basic/new.osm.pbf
+---
+[
+    Statement {
+        elem: Node,
+        id: 10,
+        ts: 1610704800000,
+        val: indoc! {r#"
+            osmt:amenity "restaurant";
+            osmm:loc "Point(2.3 48.85)"^^geo:wktLiteral;
+            osmm:type "n";
+            osmm:version "2"^^xsd:integer;
+            osmm:user "bob";
+            osmm:timestamp "2021-01-15T10:00:00Z"^^xsd:dateTime;
+            osmm:changeset "200"^^xsd:integer.
+        "}#",
+    },
+    Statement {
+        elem: Node,
+        id: 11,
+        ts: 1610704800000,
+        val: indoc! {r#"
+            osmt:shop "bakery";
+            osmm:loc "Point(2.26 48.82)"^^geo:wktLiteral;
+            osmm:type "n";
+            osmm:version "2"^^xsd:integer;
+            osmm:user "bob";
+            osmm:timestamp "2021-01-15T10:00:00Z"^^xsd:dateTime;
+            osmm:changeset "200"^^xsd:integer.
+        "}#",
+    },
+    Statement {
+        elem: Node,
+        id: 13,
+        ts: 1614834367000,
+        val: indoc! {r#"
+            osmt:shop "florist";
+            osmm:loc "Point(2.23 48.83)"^^geo:wktLiteral;
+            osmm:type "n";
+            osmm:version "1"^^xsd:integer;
+            osmm:user "bob";
+            osmm:timestamp "2021-03-04T05:06:07Z"^^xsd:dateTime;
+            osmm:changeset "201"^^xsd:integer.
+        "}#",
+    },
+    Statement {
+        elem: Way,
+        id: 100,
+        ts: 1580702706000,
+        val: indoc! {r#"
+            osmt:building "yes";
+            osmm:isClosed "true"^^xsd:boolean;
+            osmm:loc "Point(2.4 48.8)"^^geo:wktLiteral;
+            geo:hasGeometry <https://www.openstreetmap.org/geom/way/100>;
+            osmm:type "w";
+            osmm:version "1"^^xsd:integer;
+            osmm:user "alice";
+            osmm:timestamp "2020-02-03T04:05:06Z"^^xsd:dateTime;
+            osmm:changeset "100"^^xsd:integer.
+            <https://www.openstreetmap.org/geom/way/100>
+            geo:asWKT "POLYGON((2.2 48.8,2.4 48.8,2.4 48.9,2.2 48.9,2.2 48.8))"^^geo:wktLiteral.
+        "}#",
+    },
+    Statement {
+        elem: Way,
+        id: 101,
+        ts: 1580702706000,
+        val: indoc! {r#"
+            osmt:landuse "grass";
+            osmm:isClosed "true"^^xsd:boolean;
+            osmm:loc "Point(2.32 48.86)"^^geo:wktLiteral;
+            geo:hasGeometry <https://www.openstreetmap.org/geom/way/101>;
+            osmm:type "w";
+            osmm:version "1"^^xsd:integer;
+            osmm:user "alice";
+            osmm:timestamp "2020-02-03T04:05:06Z"^^xsd:dateTime;
+            osmm:changeset "100"^^xsd:integer.
+            <https://www.openstreetmap.org/geom/way/101>
+            geo:asWKT "POLYGON((2.28 48.84,2.32 48.84,2.32 48.86,2.28 48.87,2.28 48.84))"^^geo:wktLiteral.
+        "}#",
+    },
+    Statement {
+        elem: Way,
+        id: 102,
+        ts: 1610704800000,
+        val: indoc! {r#"
+            osmt:highway "tertiary";
+            osmm:isClosed "false"^^xsd:boolean;
+            osmm:loc "Point(2.7 49.0)"^^geo:wktLiteral;
+            geo:hasGeometry <https://www.openstreetmap.org/geom/way/102>;
+            osmm:type "w";
+            osmm:version "2"^^xsd:integer;
+            osmm:user "bob";
+            osmm:timestamp "2021-01-15T10:00:00Z"^^xsd:dateTime;
+            osmm:changeset "200"^^xsd:integer.
+            <https://www.openstreetmap.org/geom/way/102>
+            geo:asWKT "LINESTRING(2.6 49,2.7 49,2.7 49.1)"^^geo:wktLiteral.
+        "}#",
+    },
+    Statement {
+        elem: Way,
+        id: 103,
+        ts: 1614834367000,
+        val: indoc! {r#"
+            osmt:highway "footway";
+            osmm:isClosed "false"^^xsd:boolean;
+            osmm:loc "Point(2.35 48.83)"^^geo:wktLiteral;
+            geo:hasGeometry <https://www.openstreetmap.org/geom/way/103>;
+            osmm:type "w";
+            osmm:version "1"^^xsd:integer;
+            osmm:user "bob";
+            osmm:timestamp "2021-03-04T05:06:07Z"^^xsd:dateTime;
+            osmm:changeset "201"^^xsd:integer.
+            <https://www.openstreetmap.org/geom/way/103>
+            geo:asWKT "LINESTRING(2.23 48.83,2.35 48.83,2.35 48.87)"^^geo:wktLiteral.
+        "}#",
+    },
+    Statement {
+        elem: Relation,
+        id: 200,
+        ts: 1580702706000,
+        val: indoc! {r#"
+            osmt:type "multipolygon";
+            osmm:has osmway:100;
+            osmway:100 "outer";
+            osmm:has osmway:101;
+            osmway:101 "inner";
+            osmm:loc "Point(2.36 48.83)"^^geo:wktLiteral;
+            geo:hasGeometry <https://www.openstreetmap.org/geom/relation/200>;
+            osmm:type "r";
+            osmm:version "1"^^xsd:integer;
+            osmm:user "alice";
+            osmm:timestamp "2020-02-03T04:05:06Z"^^xsd:dateTime;
+            osmm:changeset "100"^^xsd:integer.
+            <https://www.openstreetmap.org/geom/relation/200>
+            geo:asWKT "POLYGON((2.2 48.9,2.2 48.8,2.4 48.8,2.4 48.9,2.2 48.9),(2.28 48.84,2.28 48.87,2.32 48.86,2.32 48.84,2.28 48.84))"^^geo:wktLiteral.
+        "}#",
+    },
+    Statement {
+        elem: Relation,
+        id: 202,
+        ts: 1580702706000,
+        val: indoc! {r#"
+            osmt:type "route";
+            osmt:route "bus";
+            osmm:has osmway:102;
+            osmway:102 "";
+            osmm:has osmnode:11;
+            osmnode:11 "stop";
+            osmm:loc "Point(2.48 48.91)"^^geo:wktLiteral;
+            geo:hasGeometry <https://www.openstreetmap.org/geom/relation/202>;
+            osmm:type "r";
+            osmm:version "1"^^xsd:integer;
+            osmm:user "alice";
+            osmm:timestamp "2020-02-03T04:05:06Z"^^xsd:dateTime;
+            osmm:changeset "100"^^xsd:integer.
+            <https://www.openstreetmap.org/geom/relation/202>
+            geo:asWKT "GEOMETRYCOLLECTION(LINESTRING(2.6 49,2.7 49,2.7 49.1),POINT(2.26 48.82))"^^geo:wktLiteral.
+        "}#",
+    },
+    Statement {
+        elem: Relation,
+        id: 203,
+        ts: 1610704800000,
+        val: indoc! {r#"
+            osmt:type "site";
+            osmm:has osmnode:10;
+            osmnode:10 "";
+            osmm:loc "Point(2.3 48.85)"^^geo:wktLiteral;
+            geo:hasGeometry <https://www.openstreetmap.org/geom/relation/203>;
+            osmm:type "r";
+            osmm:version "2"^^xsd:integer;
+            osmm:user "bob";
+            osmm:timestamp "2021-01-15T10:00:00Z"^^xsd:dateTime;
+            osmm:changeset "200"^^xsd:integer.
+            <https://www.openstreetmap.org/geom/relation/203>
+            geo:asWKT "GEOMETRYCOLLECTION(POINT(2.3 48.85))"^^geo:wktLiteral.
+        "}#",
+    },
+    Statement {
+        elem: Relation,
+        id: 204,
+        ts: 1614834367000,
+        val: indoc! {r#"
+            osmt:type "route";
+            osmt:route "foot";
+            osmm:has osmway:103;
+            osmway:103 "";
+            osmm:has osmnode:13;
+            osmnode:13 "stop";
+            osmm:has osmway:100;
+            osmway:100 "";
+            osmm:loc "Point(2.3266666666666667 48.81999999999999)"^^geo:wktLiteral;
+            geo:hasGeometry <https://www.openstreetmap.org/geom/relation/204>;
+            osmm:type "r";
+            osmm:version "1"^^xsd:integer;
+            osmm:user "bob";
+            osmm:timestamp "2021-03-04T05:06:07Z"^^xsd:dateTime;
+            osmm:changeset "201"^^xsd:integer.
+            <https://www.openstreetmap.org/geom/relation/204>
+            geo:asWKT "GEOMETRYCOLLECTION(LINESTRING(2.23 48.83,2.35 48.83,2.35 48.87),POINT(2.23 48.83),LINESTRING(2.2 48.8,2.4 48.8,2.4 48.9,2.2 48.9,2.2 48.8))"^^geo:wktLiteral.
+        "}#",
+    },
+]

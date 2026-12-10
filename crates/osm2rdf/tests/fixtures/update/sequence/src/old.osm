@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- A line that becomes an area and an area that becomes a line, in one diff and back in a later one, which a run with
+     one diff per batch (max-diffs 1) applies as batches of their own; and nodes that move in a third. Relations 304 and 305 become
+     a route and a multipolygon, and back. -->
+<osm version="0.6" generator="t">
+<node id="100" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="10" lon="10"/>
+<node id="101" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="10" lon="10.01"/>
+<node id="102" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="10.01" lon="10.01"/>
+<node id="103" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="10.01" lon="10"/>
+<node id="110" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="11" lon="10"/>
+<node id="111" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="11" lon="10.01"/>
+<node id="112" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="11.01" lon="10.01"/>
+<node id="113" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="11.01" lon="10"/>
+<way id="110" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100"><tag k="highway" v="pedestrian"/><nd ref="100"/><nd ref="101"/><nd ref="102"/><nd ref="103"/><nd ref="100"/></way>
+<way id="111" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100"><tag k="building" v="yes"/><nd ref="110"/><nd ref="111"/><nd ref="112"/><nd ref="113"/><nd ref="110"/></way>
+<relation id="304" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100"><tag k="type" v="multipolygon"/><member type="way" ref="111" role="outer"/></relation>
+<relation id="305" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100"><tag k="type" v="route"/><member type="way" ref="110" role="outer"/></relation>
+</osm>
