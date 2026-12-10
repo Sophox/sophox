@@ -40,6 +40,48 @@ pub enum NodeStoreKind {
     Memory,
 }
 
+/// What is made of each object. `update` must be given the flags the index it keeps current was converted with.
+#[derive(clap::Args, Debug, Clone, Copy)]
+pub struct ConvertArgs {
+    /// Do not give ways and relations a full geometry (a `geo:hasGeometry` node with a WKT polygon, line or
+    /// collection). The node lists of relations' member ways are then not kept in memory, but with `--add-rel-loc`
+    /// their points still are.
+    #[arg(long)]
+    skip_geometry: bool,
+    /// Leave out a geometry whose WKT is longer than this many bytes, and count it as `geometry_too_large`.
+    /// By default none is left out, however large: country boundaries are among the largest and most useful.
+    #[arg(long, value_name = "bytes")]
+    max_geometry_bytes: Option<usize>,
+    /// Do not give ways an `osmm:loc`, a point on the way. This leaves out loading node locations, unless
+    /// `--add-rel-loc` needs them.
+    #[arg(long)]
+    skip_way_geo: bool,
+    /// Give relations an `osmm:loc`, the centroid of the locations of their member nodes and the points of their
+    /// member ways, as `updateRelLoc.py` does. Relations with relation members get none.
+    #[arg(
+        long,
+        default_value_t = true,
+        action = ArgAction::Set,
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        value_name = "bool"
+    )]
+    add_rel_loc: bool,
+}
+
+impl ConvertArgs {
+    /// The options of the conversion these flags ask for.
+    pub fn options(&self) -> render::Options {
+        render::Options {
+            way_geo: !self.skip_way_geo,
+            add_rel_loc: self.add_rel_loc,
+            geometry: !self.skip_geometry,
+            max_geometry_bytes: self.max_geometry_bytes.unwrap_or(usize::MAX),
+        }
+    }
+}
+
 #[derive(Subcommand, Debug)]
 pub enum Command {
     /// Parses a PBF file into multiple .ttl.gz (Turtle files)
@@ -65,31 +107,8 @@ pub enum Command {
         /// `osm2rdf-nodes.cache` in the output directory. A store that is already loaded is not reused.
         #[arg(short = 'c', long, value_name = "file")]
         node_cache: Option<PathBuf>,
-        /// Do not give ways and relations a full geometry (a `geo:hasGeometry` node with a WKT polygon, line or
-        /// collection). The node lists of relations' member ways are then not kept in memory, but with `--add-rel-loc`
-        /// their points still are.
-        #[arg(long)]
-        skip_geometry: bool,
-        /// Leave out a geometry whose WKT is longer than this many bytes, and count it as `geometry_too_large`.
-        /// By default none is left out, however large: country boundaries are among the largest and most useful.
-        #[arg(long, value_name = "bytes")]
-        max_geometry_bytes: Option<usize>,
-        /// Do not give ways an `osmm:loc`, a point on the way. This leaves out loading node locations, unless
-        /// `--add-rel-loc` needs them.
-        #[arg(long)]
-        skip_way_geo: bool,
-        /// Give relations an `osmm:loc`, the centroid of the locations of their member nodes and the points of their
-        /// member ways, as `updateRelLoc.py` does. Relations with relation members get none.
-        #[arg(
-            long,
-            default_value_t = true,
-            action = ArgAction::Set,
-            num_args = 0..=1,
-            require_equals = true,
-            default_missing_value = "true",
-            value_name = "bool"
-        )]
-        add_rel_loc: bool,
+        #[command(flatten)]
+        conversion: ConvertArgs,
         /// OSM input PBF file
         input_file: PathBuf,
         /// Output directory

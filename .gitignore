@@ -64,3 +64,4 @@ pywikibot.lwp
 *.cache
 **/*.rs.bk
 /docker/.env
+/.cargo/

@@ -357,21 +357,13 @@ pub fn parse(args: Args) -> anyhow::Result<Stats> {
         max_file_size,
         node_store,
         node_cache,
-        skip_geometry,
-        max_geometry_bytes,
-        skip_way_geo,
-        add_rel_loc,
+        conversion,
     } = args.cmd
     else {
         anyhow::bail!("Only the parse command converts a file");
     };
 
-    let opts = ConvertOptions {
-        way_geo: !skip_way_geo,
-        add_rel_loc,
-        geometry: !skip_geometry,
-        max_geometry_bytes: max_geometry_bytes.unwrap_or(usize::MAX),
-    };
+    let opts = conversion.options();
     let mut reader = PbfReader::open(&input_file)
         .with_context(|| format!("opening {}", input_file.display()))?;
     if let Some(workers) = workers {
