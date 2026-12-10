@@ -2,8 +2,6 @@
 
 Run by hand, once, on the new server (24 CPUs, 125 GB RAM, 3.5 TB disk, Docker 29 with Compose v5). Afterwards the stack runs by itself: minutely updates and a weekly index rebuild.
 
-The updater (`osm2rdf init-state` and `osm2rdf update`) uses `osmflow-state`, which is not published yet. Until a release, `osmflow` and `osmflow-state` are built from the `feat/state` branch of [osmflow](https://github.com/nyurik/osmflow) on GitHub, at the commit `Cargo.lock` pins, so `docker build` and CI fetch them with no extra setup.
-
 Paths used below (change them if you like, but keep `SOPHOX_DATA` the same in `docker/.env`):
 
 ```bash

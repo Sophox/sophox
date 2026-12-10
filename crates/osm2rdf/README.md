@@ -132,9 +132,6 @@ the others) must be given to `update` as they were to `parse`. A failure that ma
 must be deleted after checking the data; so does a request that a kill cut off (named in `in-flight`) that QLever does not have. See `src/update.rs`, `src/sparql.rs` and
 [docs/planet-import.md](../../docs/planet-import.md).
 
-osmflow-state is not published yet: `osmflow` and `osmflow-state` are built from the `feat/state` branch of
-[osmflow](https://github.com/nyurik/osmflow) on GitHub (`Cargo.toml`, pinned by `Cargo.lock`) until a release.
-
 ## Relation to the Python importer
 
 `tests/fixtures/osm2rdf/src/sophox.osm` is a tiny extract that uses every encoding rule. CI converts it (as

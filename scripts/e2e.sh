@@ -31,11 +31,8 @@ cleanup() {
 trap cleanup EXIT
 
 echo "== Building"
-# Not --locked: Cargo.lock is not committed with the local osmflow-state patch of .cargo/config.toml (docs/planet-import.md).
-# Temporary until osmflow-state is published.
-cargo build --release --bins --manifest-path "$ROOT/Cargo.toml"
-# The image of the binary just built, not docker/rust.Dockerfile's build: that cannot get osmflow-state until it is
-# published (see docs/planet-import.md). Temporary.
+cargo build --release --locked --bins --manifest-path "$ROOT/Cargo.toml"
+# The image of the binary just built, so docker/rust.Dockerfile does not build it again
 mkdir -p "$WORK/proxy"
 cp "$TARGET/release/sparql-proxy" "$WORK/proxy/"
 docker build -q -t sophox/sparql-proxy:e2e -f - "$WORK/proxy" >/dev/null <<'DOCKERFILE'
