@@ -6,8 +6,8 @@ The updater (`osm2rdf init-state` and `osm2rdf update`) uses `osmflow-state`, wh
 
 ```toml
 [patch.crates-io]
-osmflow = { git = "file:///path/to/osmflow", rev = "fc97075fbbd67b980a3ceb06ef4029354fcb27e9" }
-osmflow-state = { git = "file:///path/to/osmflow", rev = "fc97075fbbd67b980a3ceb06ef4029354fcb27e9" }
+osmflow = { git = "file:///path/to/osmflow", rev = "0ba91c62b8355df1542833eca2b865f3ce8baf1f" }
+osmflow-state = { git = "file:///path/to/osmflow", rev = "0ba91c62b8355df1542833eca2b865f3ce8baf1f" }
 ```
 
 While the override is active, `Cargo.lock` shows as modified, naming that local checkout: do not commit it, and build without `--locked`. When osmflow-state is published, remove the file and regenerate the lock.

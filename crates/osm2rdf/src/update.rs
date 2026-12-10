@@ -493,7 +493,7 @@ pub fn render_batch(batch: &Batch<'_>, options: &Options) -> Result<String, Stat
 struct StateLookup<'a> {
     batch: &'a Batch<'a>,
     /// The first read of the state that failed: [`Lookup`] has no way to say so, and a thing it cannot find is only
-    /// missing, which leaves out a geometry.
+    /// missing, which leaves out a geometry, but one it could not read aborts the batch.
     error: RefCell<Option<StateStoreError>>,
 }
 
@@ -517,7 +517,10 @@ impl<'a> StateLookup<'a> {
 
 impl Lookup for StateLookup<'_> {
     fn node(&self, id: i64) -> Option<Location> {
-        self.batch.reader.location(id)
+        self.batch.reader.location(id).unwrap_or_else(|e| {
+            self.error.borrow_mut().get_or_insert(e);
+            None
+        })
     }
 
     fn way_nodes(&self, id: i64) -> Option<Cow<'_, [i64]>> {
