@@ -12,6 +12,7 @@
 use std::fmt::Write as _;
 
 use osmflow_state::Applied;
+use osmflow_state::osmflow::Timestamp;
 
 use crate::rdf::{self, GEOMETRY_PREDICATES};
 use crate::str_builder::XsdGeometryIri;
@@ -256,6 +257,40 @@ pub fn parse_marker(result: &str) -> Result<Option<Applied>, String> {
     })
 }
 
+/// The query for the time of the latest change that the store has, `osmroot: schema:dateModified`: what an import
+/// leaves, and a batch replaces.
+pub fn date_modified_query() -> String {
+    let mut query = rdf::PREFIXES.join("\n");
+    query.push_str("\nSELECT ?d WHERE { osmroot: schema:dateModified ?d }");
+    query
+}
+
+/// The time from the tab-separated result of [`date_modified_query`]: none if there is no row, an error with what was
+/// found if the result is not the header `?d` and at most one `"<time>"^^<xsd:dateTime>`, with the time to the second
+/// and in UTC, with or without the `Z`.
+pub fn parse_date_modified(result: &str) -> Result<Option<Timestamp>, String> {
+    let malformed = || format!("the time of the latest change is not a dateTime: {result:?}");
+    let mut rows = result.lines();
+    if rows.next() != Some("?d") {
+        return Err(malformed());
+    }
+    let mut rows = rows.filter(|row| !row.is_empty());
+    let Some(row) = rows.next() else {
+        return Ok(None);
+    };
+    if rows.next().is_some() {
+        return Err(malformed());
+    }
+    let (time, _datatype) = row
+        .strip_prefix('"')
+        .and_then(|row| row.split_once('"'))
+        .ok_or_else(malformed)?;
+    format!("{}Z", time.trim_end_matches('Z'))
+        .parse()
+        .map(Some)
+        .map_err(|_| malformed())
+}
+
 /// What a batch is as the marker and the in-flight file write it: `<state id>:<revision>:<sequence>`.
 pub fn format_applied(applied: Applied) -> String {
     format!("{}:{}:{}", applied.id, applied.revision, applied.sequence)
@@ -394,6 +429,34 @@ mod tests {
             );
         }
         assert!(marker_query().ends_with("SELECT ?m WHERE { osmroot: osmm:applied ?m }"));
+    }
+
+    #[test]
+    fn the_time_of_the_latest_change_is_read_back() {
+        let xsd = "^^<http://www.w3.org/2001/XMLSchema#dateTime>";
+        let time = Timestamp::from_secs(1_388_534_400);
+        assert_eq!(parse_date_modified("?d\n"), Ok(None));
+        for written in ["2014-01-01T00:00:00", "2014-01-01T00:00:00Z"] {
+            assert_eq!(
+                parse_date_modified(&format!("?d\n\"{written}\"{xsd}\n")),
+                Ok(Some(time))
+            );
+        }
+        for bad in [
+            "?d\n\"soon\"\n",
+            "?d\n2014\n",
+            "?x\n\"2014-01-01T00:00:00\"\n",
+        ] {
+            assert!(
+                parse_date_modified(bad)
+                    .unwrap_err()
+                    .contains("not a dateTime"),
+                "{bad}"
+            );
+        }
+        assert!(
+            date_modified_query().ends_with("SELECT ?d WHERE { osmroot: schema:dateModified ?d }")
+        );
     }
 
     #[test]

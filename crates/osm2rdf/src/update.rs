@@ -35,7 +35,7 @@ use anyhow::{Context as _, bail};
 use clap::Args;
 use log::{info, warn};
 use osmflow_state::osmflow::osc::Replication;
-use osmflow_state::osmflow::{Location, Member};
+use osmflow_state::osmflow::{Location, Member, Timestamp};
 use osmflow_state::{
     Applied, Batch, FollowOpts, ImportOpts, Sink, State, StateBuilder, StateStoreError, Stop,
 };
@@ -62,6 +62,12 @@ pub const HALT: &str = "halted";
 /// killed in the middle of a request, which QLever may have applied, applied in part, or not begun. The batch is not
 /// sent again, whatever the marker says, unless QLever has it: [`QleverSink::applied`] halts instead.
 pub const IN_FLIGHT: &str = "in-flight";
+
+/// How far apart the time of an index's data (`schema:dateModified`) and the time of a state may be for the two to be
+/// of the same file. They are not equal: the newest object of a file can be older than the file's replication time (by
+/// hours in a quiet extract), and a state can be at an earlier sequence than the file's time (see
+/// [`osmflow_state::replication_start`]). A day apart is another file, as two downloads of the planet are.
+const SAME_SOURCE_MILLIS: i64 = 24 * 60 * 60 * 1000;
 
 /// How many ways or relations that only moved are read from the state at once.
 const MOVED_READ: usize = 1000;
@@ -203,6 +209,7 @@ pub fn update(args: &UpdateArgs) -> anyhow::Result<()> {
         args.access_token_env.as_deref(),
         args.conversion.options(),
         &args.state_dir,
+        position.timestamp,
     )?;
     info!("Updating from diff {}", position.sequence + 1);
     let stats = state.follow(&replication, &mut sink, &opts)?;
@@ -235,6 +242,9 @@ pub enum QleverError {
     /// A request was on its way when the updater last stopped, and QLever does not have it: the updater is halted.
     #[error("{0}")]
     InFlight(String),
+    /// The index has no marker, and is not of the data the state is of.
+    #[error("{0}")]
+    Source(String),
     /// A file in the state directory could not be written, read or removed.
     #[error("{path}: {source}")]
     File { path: PathBuf, source: io::Error },
@@ -259,6 +269,7 @@ impl QleverError {
             | Self::Token { .. }
             | Self::Marker(_)
             | Self::InFlight(_)
+            | Self::Source(_)
             | Self::File { .. } => false,
         }
     }
@@ -296,17 +307,21 @@ pub struct QleverSink {
     halt_file: PathBuf,
     /// Where the batch whose request is on its way is named (see [`IN_FLIGHT`]).
     in_flight_file: PathBuf,
+    /// The time of the state's data, which an index with no marker has to be of (see
+    /// [`applied`](Sink::applied)).
+    state_time: Option<Timestamp>,
 }
 
 impl QleverSink {
     /// A sink that sends to the SPARQL endpoint `url`, with the access token in the environment variable
     /// `token_env` if there is one, and renders objects with `options`. It keeps the [`HALT`] and [`IN_FLIGHT`] files
-    /// in `state_dir`.
+    /// in `state_dir`. `state_time` is the time of the state's position.
     pub fn new(
         url: &str,
         token_env: Option<&str>,
         options: Options,
         state_dir: &Path,
+        state_time: Option<Timestamp>,
     ) -> Result<Self, QleverError> {
         let token = token_env
             .map(|name| {
@@ -329,6 +344,7 @@ impl QleverSink {
             options,
             halt_file: state_dir.join(HALT),
             in_flight_file: state_dir.join(IN_FLIGHT),
+            state_time,
         })
     }
 
@@ -380,9 +396,17 @@ impl Sink for QleverSink {
     /// If a request was on its way when the updater last stopped ([`IN_FLIGHT`]), QLever must have its batch as the
     /// marker, which means it was committed: the file is removed and the state goes on. If not, QLever may have part of
     /// it, so the updater halts (see [`HALT`]).
+    ///
+    /// An index with no marker is one that no batch has been applied to, and the state trusts it to be of the data the
+    /// state is of. A state imported from another file than the index (another download of the planet, say) would then
+    /// skip the diffs between them, so such an index must have the time of the state's data as its own (see
+    /// [`SAME_SOURCE_MILLIS`]), or this fails.
     fn applied(&mut self) -> Result<Option<Applied>, QleverError> {
         let marker = self.marker()?;
         let Some(sent) = self.read_in_flight()? else {
+            if marker.is_none() {
+                self.check_source()?;
+            }
             return Ok(marker);
         };
         if marker != Some(sent) {
@@ -464,6 +488,37 @@ impl QleverSink {
             &sparql::marker_query(),
         )?;
         sparql::parse_marker(&result).map_err(QleverError::Marker)
+    }
+
+    /// Fails unless the data in QLever is of the time the state is of.
+    fn check_source(&self) -> Result<(), QleverError> {
+        let wrong = |why: String| {
+            QleverError::Source(format!(
+                "{why}: the index was not made from the file the state was made from. Import both again from one file."
+            ))
+        };
+        let state = self.state_time.ok_or_else(|| {
+            wrong(
+                "QLever has no marker, and the state does not record the time of its data"
+                    .to_owned(),
+            )
+        })?;
+        let result = self.post(
+            "application/sparql-query",
+            "text/tab-separated-values",
+            None,
+            false,
+            &sparql::date_modified_query(),
+        )?;
+        match sparql::parse_date_modified(&result).map_err(QleverError::Marker)? {
+            Some(index) if index.millis_since(state).abs() <= SAME_SOURCE_MILLIS => Ok(()),
+            Some(index) => Err(wrong(format!(
+                "QLever has no marker, and its data is of {index}, but the state's is of {state}"
+            ))),
+            None => Err(wrong(
+                "QLever has no marker, and no time of its data (schema:dateModified)".to_owned(),
+            )),
+        }
     }
 
     /// The batch the [`IN_FLIGHT`] file names, if the file is there.
@@ -671,6 +726,7 @@ mod tests {
             options: OPTIONS,
             halt_file: PathBuf::from("halted"),
             in_flight_file: PathBuf::from("in-flight"),
+            state_time: None,
         };
         let shown = format!("{sink:?}");
         assert!(!shown.contains("secret-value"), "{shown}");
@@ -684,6 +740,7 @@ mod tests {
             Some("OSM2RDF_NO_SUCH_TOKEN"),
             OPTIONS,
             Path::new("."),
+            None,
         )
         .unwrap_err();
         assert!(err.to_string().contains("OSM2RDF_NO_SUCH_TOKEN"), "{err}");
@@ -764,7 +821,7 @@ mod tests {
     /// A sink for `url` with a state directory in which a request of [`SENT`] was on its way.
     fn killed_in_flight(url: &str) -> (QleverSink, TempDir) {
         let dir = TempDir::new().unwrap();
-        let sink = QleverSink::new(url, None, OPTIONS, dir.path()).unwrap();
+        let sink = QleverSink::new(url, None, OPTIONS, dir.path(), None).unwrap();
         write_durable(&sink.in_flight_file, &format_applied(SENT)).unwrap();
         (sink, dir)
     }
@@ -806,9 +863,49 @@ mod tests {
     fn without_a_request_in_flight_the_marker_is_what_applied_says() {
         let (url, _, server) = fake_qlever(vec!["?m\n\"7:2:20\"\n"]);
         let dir = TempDir::new().unwrap();
-        let mut sink = QleverSink::new(&url, None, OPTIONS, dir.path()).unwrap();
+        let mut sink = QleverSink::new(&url, None, OPTIONS, dir.path(), None).unwrap();
         let marker = sink.applied().unwrap().unwrap();
         server.join().unwrap();
         assert_eq!((marker.revision, marker.sequence), (2, 20));
+    }
+
+    /// What `applied` makes of an index with no marker, whose data has the time `index` (a TSV result), for a state of
+    /// `state`.
+    fn applied_without_a_marker(
+        index: &'static str,
+        state: Option<Timestamp>,
+    ) -> Result<Option<Applied>, QleverError> {
+        // A state with no time is refused before the index is asked for its
+        let answers = if state.is_some() {
+            vec!["?m\n", index]
+        } else {
+            vec!["?m\n"]
+        };
+        let (url, _, server) = fake_qlever(answers);
+        let dir = TempDir::new().unwrap();
+        let mut sink = QleverSink::new(&url, None, OPTIONS, dir.path(), state).unwrap();
+        let applied = sink.applied();
+        server.join().unwrap();
+        applied
+    }
+
+    #[test]
+    fn an_index_with_no_marker_must_be_of_the_data_of_the_state() {
+        let state = Timestamp::from_secs(1_388_534_400); // 2014-01-01T00:00:00Z
+        let at = |index| applied_without_a_marker(index, Some(state));
+        assert_eq!(at("?d\n\"2014-01-01T00:00:00\"\n").unwrap(), None);
+        // The newest object is a few hours older than the state's time, as in a quiet extract
+        assert_eq!(at("?d\n\"2013-12-31T20:00:00\"\n").unwrap(), None);
+        for other in [
+            "?d\n\"2013-12-01T00:00:00\"\n",
+            "?d\n\"2014-02-01T00:00:00\"\n",
+            "?d\n",
+        ] {
+            let error = at(other).unwrap_err();
+            assert!(matches!(error, QleverError::Source(_)), "{other}: {error}");
+            assert!(error.to_string().contains("Import both again"), "{error}");
+        }
+        let error = applied_without_a_marker("", None).unwrap_err();
+        assert!(matches!(error, QleverError::Source(_)), "{error}");
     }
 }
