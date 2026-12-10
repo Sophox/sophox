@@ -6,11 +6,11 @@ The updater (`osm2rdf init-state` and `osm2rdf update`) uses `osmflow-state`, wh
 
 ```toml
 [patch.crates-io]
-osmflow = { git = "file:///path/to/osmflow", rev = "19fe03fc0e4a0030c70c35771fa04f728aa0a8bd" }
-osmflow-state = { git = "file:///path/to/osmflow", rev = "19fe03fc0e4a0030c70c35771fa04f728aa0a8bd" }
+osmflow = { git = "file:///path/to/osmflow", rev = "fc97075fbbd67b980a3ceb06ef4029354fcb27e9" }
+osmflow-state = { git = "file:///path/to/osmflow", rev = "fc97075fbbd67b980a3ceb06ef4029354fcb27e9" }
 ```
 
-This makes `Cargo.lock` name that local checkout: do not commit that change (`git update-index --skip-worktree Cargo.lock`), and build without `--locked`. When osmflow-state is published, remove the file and regenerate the lock.
+While the override is active, `Cargo.lock` shows as modified, naming that local checkout: do not commit it, and build without `--locked`. When osmflow-state is published, remove the file and regenerate the lock.
 
 Paths used below (change them if you like, but keep `SOPHOX_DATA` the same in `docker/.env`):
 
@@ -99,7 +99,7 @@ docker run --rm -u "$(id -u):$(id -g)" \
 
 This builds the local copy of the planet's topology that the minutely updater needs in `$SOPHOX_DATA/state`: every node's location (`nodes.cache`, about 5 bytes per node), and the nodes of ways and members of relations with the indexes to find the ways through a node and the relations of a member (`state.redb`). It keeps no tags, which QLever has. The file must be sorted by type and ID, as the planet is. It replaces a state that is already in the directory.
 
-The state also records where the file is in the replication stream, which the updater continues from: the sequence in the file's header, or if the header has none, the sequence found from the file's timestamp in the planet's minutely stream, `https://planet.openstreetmap.org/replication/minute`, which `init-state` then reads over HTTP. `--replication-url URL` names another stream (a Geofabrik extract's, say; an `http(s)://` URL, a `file://` URL or a directory path) and `--sequence N` the sequence the file is up to, if the header's or the found one is not right. Diffs read are kept in `$SOPHOX_DATA/state/replication`.
+The state also records where the file is in the replication stream, which the updater continues from: the sequence in the file's header, or if the header has none, the sequence found from the file's timestamp in the planet's minutely stream, `https://planet.openstreetmap.org/replication/minute`, which `init-state` then reads over HTTP. `--replication-url URL` names another stream (a Geofabrik extract's, say; an `http(s)://` URL, or for a test a `file://` URL or the path of a directory that exists; other schemes are refused) and `--sequence N` the sequence the file is up to, if the header's or the found one is not right. Only an `http(s)://` stream is stored in the state, and `update` continues from it; for a state made from a directory, `update` needs `--replication-url`. Diffs read are kept in `$SOPHOX_DATA/state/replication`, which osmflow-state prunes after each batch.
 
 Make the state from the same file the index is made from, and keep the file until both are done.
 
@@ -171,13 +171,15 @@ docker compose --profile updater up -d --build
 docker compose logs -f osm2rdf-update
 ```
 
-The service runs `osm2rdf update --state-dir /data/state --sparql-url http://qlever:7001/ --access-token-env QLEVER_ACCESS_TOKEN`. It applies the diffs after the state's sequence, up to 60 at a time (`--max-diffs`), and then waits for newer ones (`--wait`, 60 seconds; `--once` stops instead). Each batch goes to QLever as one SPARQL UPDATE request (with `?timeout=3600s`) with the token as a bearer token; the state keeps its place only after QLever has taken the whole request. The request ends with a marker, `osmroot: osmm:applied "<state id>:<revision>"`, which `update` reads back before each run: a batch QLever has is not sent again, and an index that another state brought up to date is refused. A stop (SIGTERM) lets the batch in progress finish.
+The service runs `osm2rdf update --state-dir /data/state --sparql-url http://qlever:7001/ --access-token-env QLEVER_ACCESS_TOKEN`. It applies the diffs after the state's sequence, up to 60 at a time (`--max-diffs`), and then waits for newer ones (`--wait`, 60 seconds; `--once` stops instead). Each batch goes to QLever as one SPARQL UPDATE request (with `?timeout=3600s`) with the token as a bearer token; the state keeps its place only after QLever has taken the whole request. The request ends with a marker, `osmroot: osmm:applied "<state id>:<revision>"`, which `update` reads back (with a query, without the token) before each run: a batch QLever has is not sent again, and osmflow-state refuses an index that another state brought up to date. A stop (SIGTERM) lets the batch in progress finish.
 
 The conversion flags of `update` (`--skip-geometry`, `--add-rel-loc`, and the others `parse` takes) must be the ones the index was made with.
 
-`dateModified` after an update is the replication time of the last diff of the batch, not the time of the newest object, which is what the import's is. The diffs the state reads over HTTP are kept in its `replication` directory, which grows by about 100 MB a day until osmflow-state prunes it.
+`dateModified` after an update is the replication time of the last diff of the batch, not the time of the newest object, which is what the import's is.
 
-One hole is left: a request that fails midway, without QLever crashing, can leave part of itself in QLever's memory, which a later update publishes. The pinned QLever keeps inserts of triples that are already there and deletes of triples that are gone, so sending that request again can bring back triples it deleted, or duplicate those it inserted. After such a failure (a timeout, say), check the data, and rebuild the index if it is wrong.
+One hole is left: a request that fails midway, without QLever crashing, can leave part of itself in QLever's memory, which a later update publishes. The pinned QLever keeps inserts of triples that are already there and deletes of triples that are gone, so sending that request again can bring back triples it deleted, or duplicate those it inserted. So when a request fails in a way that may have applied part of it (a timeout, a transport error after sending, 408, 429 or a 5xx answer), `update` first asks QLever for the marker: if it is the batch's, the answer was only lost and the update goes on. If not, `update` writes `halted` in the state directory with the batch, its diffs and the error, and exits with an error, and it refuses to start while that file exists (Compose restarting it does not resend the batch). Check QLever's data, or rebuild the index, and then delete the file. A request QLever refused outright (400, 401, 403 or another 4xx, or no connection) changed nothing and halts nothing.
+
+`update` never logs the token: `ureq`, which logs the bytes of requests at trace level, is held to info whatever `RUST_LOG` says.
 
 Start everything at boot: copy `docker/systemd/sophox.service` to `/etc/systemd/system/`, fix `WorkingDirectory`, add `--profile updater` as that file says, then `systemctl enable --now sophox.service`. Each boot then runs `docker compose up -d --build`, which rebuilds only what changed.
 
