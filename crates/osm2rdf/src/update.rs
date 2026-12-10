@@ -77,8 +77,8 @@ const MOVED_READ: usize = 1000;
 pub struct ReplicationArgs {
     /// The replication stream to read: the URL of a server (`http://` or `https://`), or a directory laid out as a
     /// server is (`state.txt` and `000/000/001.osc.gz` with `000/000/001.state.txt`), as a path or a `file://` URL.
-    /// For `init-state` the default is the planet's minutely diffs; `update` reads the stream the state was made
-    /// from, if it was a server's, and needs this flag otherwise. The diffs of a server are kept in a `replication`
+    /// For `init-state` the default is the planet's minutely diffs; `update` reads the stream the state stores, which
+    /// is the server given to `init-state` or else the one in the file's header, and needs this flag if it has none. The diffs of a server are kept in a `replication`
     /// directory in the state directory.
     #[arg(long, value_name = "url")]
     replication_url: Option<String>,
@@ -129,7 +129,9 @@ pub fn init_state(args: &InitStateArgs) -> anyhow::Result<()> {
     let replication = ReplicationArgs::open(url, &args.state_dir)?;
     let opts = ImportOpts {
         tags: false,
-        // Only a server's stream is one to continue from: a directory is for a test, and not where the data goes on
+        // Only a server's stream is stored: a directory is for a test, and not where the data goes on. Without one, the
+        // state keeps the URL in the file's header, if it has one, so an extract imported from a directory still
+        // continues from its server.
         replication_url: (url.starts_with("http://") || url.starts_with("https://"))
             .then(|| url.to_owned()),
         sequence: args.sequence,
