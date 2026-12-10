@@ -232,17 +232,19 @@ pub enum QleverError {
 
 impl QleverError {
     /// Whether a request that failed with this may have been applied in part, or in whole with the answer lost: not if
-    /// QLever could not be reached, or refused the request for what it is (a query it cannot parse, no right to update),
-    /// as it then does nothing.
+    /// QLever could not be reached, or did not accept the token (401, 403), which it checks before it runs anything.
+    ///
+    /// Any other status may follow a change. QLever runs the operations of an update one after another on its one
+    /// update thread, without undoing the earlier ones when a later one fails, and answers 400 for a parse error that
+    /// is found while an operation runs and for any exception that is not caught as another status, 429 for a timeout
+    /// or a cancellation (never 408), and 500 for the others.
     pub fn may_be_partial(&self) -> bool {
         match self {
             Self::Http { source, .. } => !matches!(
                 source,
                 ureq::Error::ConnectionFailed | ureq::Error::HostNotFound
             ),
-            Self::Status { status, .. } => {
-                !(400..500).contains(status) || matches!(status, 408 | 429)
-            }
+            Self::Status { status, .. } => !matches!(status, 401 | 403),
             Self::State(_) | Self::Token { .. } | Self::Marker(_) | Self::Halt { .. } => false,
         }
     }
@@ -583,10 +585,10 @@ mod tests {
 
     #[test]
     fn only_a_failure_that_may_have_applied_something_halts() {
-        for status in [408, 429, 500, 502, 503, 504] {
+        for status in [400, 404, 408, 409, 413, 429, 500, 502, 503, 504] {
             assert!(answered(status).may_be_partial(), "{status}");
         }
-        for status in [400, 401, 403, 404, 413] {
+        for status in [401, 403] {
             assert!(!answered(status).may_be_partial(), "{status}");
         }
         let http = |source| QleverError::Http {
