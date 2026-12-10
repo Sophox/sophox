@@ -165,6 +165,13 @@ services:
       dockerfile: docker/rust.Dockerfile
       target: osm2rdf
     restart: unless-stopped
+    # A stop (SIGTERM: `compose up -d --build`, a restart) lets the batch in progress finish before the updater exits.
+    # A minutely batch takes seconds and a catch-up batch of 60 merged diffs a few minutes; the request's limit (an
+    # hour) is too long to wait for, and 5 minutes covers all but the largest catch-ups. A batch that is still running
+    # is killed, which is safe: the updater names the batch in `in-flight` in the state directory before sending it, and
+    # at the next start halts (writes `halted`, see docs/planet-import.md) unless QLever has the batch, never sending it
+    # twice. Waiting is only to avoid that halt.
+    stop_grace_period: 5m
     init: true
     <<: *hardening
     read_only: true

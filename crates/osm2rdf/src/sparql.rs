@@ -77,10 +77,7 @@ impl Update {
 
     /// Replaces the marker with the batch that this request is.
     pub fn replace_marker(&mut self, applied: Applied) {
-        self.marker = Some(format!(
-            "\"{}:{}:{}\"",
-            applied.id, applied.revision, applied.sequence
-        ));
+        self.marker = Some(format!("\"{}\"", format_applied(applied)));
     }
 
     fn insert(&mut self, subject: &str, text: &str) {
@@ -251,23 +248,44 @@ pub fn parse_marker(result: &str) -> Result<Option<Applied>, String> {
         .strip_prefix('"')
         .and_then(|row| row.strip_suffix('"'))
         .ok_or_else(malformed)?;
+    parse_applied(value).map(Some).map_err(|error| match error {
+        AppliedError::OldFormat => {
+            format!("the marker {value:?} is of an old format, without the sequence: import again")
+        }
+        AppliedError::Malformed => malformed(),
+    })
+}
+
+/// What a batch is as the marker and the in-flight file write it: `<state id>:<revision>:<sequence>`.
+pub fn format_applied(applied: Applied) -> String {
+    format!("{}:{}:{}", applied.id, applied.revision, applied.sequence)
+}
+
+/// Why a text is not [`format_applied`]'s.
+#[derive(Debug, PartialEq, Eq)]
+pub enum AppliedError {
+    /// Two numbers, as before the sequence was recorded.
+    OldFormat,
+    Malformed,
+}
+
+/// The batch that [`format_applied`] wrote.
+pub fn parse_applied(value: &str) -> Result<Applied, AppliedError> {
     let mut parts = value.splitn(3, ':');
     let (Some(id), Some(revision), Some(sequence)) = (parts.next(), parts.next(), parts.next())
     else {
-        return if value.split(':').count() == 2 {
-            Err(format!(
-                "the marker {value:?} is of an old format, without the sequence: import again"
-            ))
+        return Err(if value.split(':').count() == 2 {
+            AppliedError::OldFormat
         } else {
-            Err(malformed())
-        };
+            AppliedError::Malformed
+        });
     };
-    let number = |text: &str| text.parse().map_err(|_| malformed());
-    Ok(Some(Applied {
-        id: id.parse().map_err(|_| malformed())?,
-        revision: number(revision)?,
-        sequence: number(sequence)?,
-    }))
+    let malformed = |_| AppliedError::Malformed;
+    Ok(Applied {
+        id: id.parse().map_err(malformed)?,
+        revision: revision.parse().map_err(malformed)?,
+        sequence: sequence.parse().map_err(malformed)?,
+    })
 }
 
 #[cfg(test)]

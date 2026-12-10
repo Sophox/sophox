@@ -26,6 +26,7 @@
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::env::{self, VarError};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use std::{fmt, fs, io};
@@ -42,7 +43,7 @@ use ureq::Agent;
 
 use crate::ConvertArgs;
 use crate::render::{self, Lookup, Options};
-use crate::sparql::{self, Update};
+use crate::sparql::{self, Update, format_applied, parse_applied};
 use crate::utils::{Element, ElementInfo};
 
 /// The stream the planet is kept current from, for a state that does not name one.
@@ -55,6 +56,12 @@ const UPDATE_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 /// The file in the state directory that stops `update` after a failure that may have left part of a batch in QLever.
 /// Sent again onto it, a batch can bring back what it deleted or duplicate what it inserted (see [`crate::sparql`]).
 pub const HALT: &str = "halted";
+
+/// The file in the state directory that names the batch whose request is on its way to QLever, as the marker would: it
+/// is there from before the request is sent until QLever has answered it. Found at startup, it means the updater was
+/// killed in the middle of a request, which QLever may have applied, applied in part, or not begun. The batch is not
+/// sent again, whatever the marker says, unless QLever has it: [`QleverSink::applied`] halts instead.
+pub const IN_FLIGHT: &str = "in-flight";
 
 /// How many ways or relations that only moved are read from the state at once.
 const MOVED_READ: usize = 1000;
@@ -195,7 +202,7 @@ pub fn update(args: &UpdateArgs) -> anyhow::Result<()> {
         &args.sparql_url,
         args.access_token_env.as_deref(),
         args.conversion.options(),
-        halt_file,
+        &args.state_dir,
     )?;
     info!("Updating from diff {}", position.sequence + 1);
     let stats = state.follow(&replication, &mut sink, &opts)?;
@@ -225,9 +232,12 @@ pub enum QleverError {
     /// What QLever has as the marker is not one.
     #[error("{0}")]
     Marker(String),
-    /// The file that stops the updater could not be written.
-    #[error("writing {path}: {source}")]
-    Halt { path: PathBuf, source: io::Error },
+    /// A request was on its way when the updater last stopped, and QLever does not have it: the updater is halted.
+    #[error("{0}")]
+    InFlight(String),
+    /// A file in the state directory could not be written, read or removed.
+    #[error("{path}: {source}")]
+    File { path: PathBuf, source: io::Error },
 }
 
 impl QleverError {
@@ -245,7 +255,11 @@ impl QleverError {
                 ureq::Error::ConnectionFailed | ureq::Error::HostNotFound
             ),
             Self::Status { status, .. } => !matches!(status, 401 | 403),
-            Self::State(_) | Self::Token { .. } | Self::Marker(_) | Self::Halt { .. } => false,
+            Self::State(_)
+            | Self::Token { .. }
+            | Self::Marker(_)
+            | Self::InFlight(_)
+            | Self::File { .. } => false,
         }
     }
 }
@@ -267,6 +281,11 @@ impl fmt::Debug for Token {
 /// QLever's memory, which a later update publishes; sending it again can then leave triples it deleted, or duplicates
 /// of those it inserted. So after such a failure (see [`QleverError::may_be_partial`]), if QLever has no marker of the
 /// batch, the sink writes the [`HALT`] file, and `update` refuses to run until it is deleted.
+///
+/// A request that is cut off by a kill leaves no answer to act on, so the batch is named in the [`IN_FLIGHT`] file
+/// while its request is on its way. Found at startup by [`applied`](Sink::applied), it is removed if QLever has the
+/// batch, and otherwise the sink writes the [`HALT`] file and fails, never leaving it to the state to send the batch
+/// again.
 #[derive(Debug)]
 pub struct QleverSink {
     agent: Agent,
@@ -275,17 +294,19 @@ pub struct QleverSink {
     options: Options,
     /// Where a failure that may have left QLever with part of a batch is written, to stop the updater (see [`HALT`]).
     halt_file: PathBuf,
+    /// Where the batch whose request is on its way is named (see [`IN_FLIGHT`]).
+    in_flight_file: PathBuf,
 }
 
 impl QleverSink {
     /// A sink that sends to the SPARQL endpoint `url`, with the access token in the environment variable
-    /// `token_env` if there is one, and renders objects with `options`. A failure that may have left part of a batch in
-    /// QLever is written to `halt_file`.
+    /// `token_env` if there is one, and renders objects with `options`. It keeps the [`HALT`] and [`IN_FLIGHT`] files
+    /// in `state_dir`.
     pub fn new(
         url: &str,
         token_env: Option<&str>,
         options: Options,
-        halt_file: PathBuf,
+        state_dir: &Path,
     ) -> Result<Self, QleverError> {
         let token = token_env
             .map(|name| {
@@ -306,7 +327,8 @@ impl QleverSink {
             url: url.to_owned(),
             token,
             options,
-            halt_file,
+            halt_file: state_dir.join(HALT),
+            in_flight_file: state_dir.join(IN_FLIGHT),
         })
     }
 
@@ -354,41 +376,69 @@ impl Sink for QleverSink {
     /// What the marker says: the state and revision of the last batch that went through, none if QLever has no marker.
     ///
     /// It is read by a query, which is sent without the token: QLever answers queries to anyone.
+    ///
+    /// If a request was on its way when the updater last stopped ([`IN_FLIGHT`]), QLever must have its batch as the
+    /// marker, which means it was committed: the file is removed and the state goes on. If not, QLever may have part of
+    /// it, so the updater halts (see [`HALT`]).
     fn applied(&mut self) -> Result<Option<Applied>, QleverError> {
-        let result = self.post(
-            "application/sparql-query",
-            "text/tab-separated-values",
-            None,
-            false,
-            &sparql::marker_query(),
-        )?;
-        sparql::parse_marker(&result).map_err(QleverError::Marker)
+        let marker = self.marker()?;
+        let Some(sent) = self.read_in_flight()? else {
+            return Ok(marker);
+        };
+        if marker != Some(sent) {
+            let marker = marker.map_or_else(|| "none".to_owned(), format_applied);
+            let text = format!(
+                "A request of {} was on its way to QLever when the updater stopped, and QLever's marker is {marker}: \
+                 QLever may have part of it, or all, or none.\n",
+                format_applied(sent)
+            );
+            self.halt(&text)?;
+            self.clear_in_flight()?;
+            return Err(QleverError::InFlight(text));
+        }
+        warn!(
+            "A request of {} was on its way when the updater stopped, and QLever has it",
+            format_applied(sent)
+        );
+        self.clear_in_flight()?;
+        Ok(marker)
     }
 
     fn apply(&mut self, batch: &Batch<'_>) -> Result<(), QleverError> {
         let request = render_batch(batch, &self.options)?;
-        let sent = self.post(
+        let this = Applied {
+            id: batch.id,
+            revision: batch.revision,
+            sequence: *batch.sequences.end(),
+        };
+        // Before the request, so a kill while it is on its way leaves the batch named
+        write_durable(&self.in_flight_file, &format_applied(this))?;
+        let failure = match self.post(
             "application/sparql-update",
             "*/*",
             Some(UPDATE_TIMEOUT),
             true,
             &request,
-        );
-        if let Err(error) = sent {
-            if !error.may_be_partial() {
-                return Err(error);
-            }
+        ) {
+            Ok(_) => None,
+            Err(error) if !error.may_be_partial() => Some(error),
             // The answer may only have been lost: QLever has the batch if it has the marker
-            let this = Applied {
-                id: batch.id,
-                revision: batch.revision,
-                sequence: *batch.sequences.end(),
-            };
-            if self.applied().ok().flatten() != Some(this) {
-                self.halt(batch, &error)?;
-                return Err(error);
+            Err(error) if self.marker().ok().flatten() == Some(this) => {
+                warn!("QLever has revision {} though: {error}", batch.revision);
+                None
             }
-            warn!("QLever has revision {} though: {error}", batch.revision);
+            Err(error) => {
+                self.halt(&format!(
+                    "A request of revision {} (state {}, diffs {:?}) failed and may have left part of itself in QLever: {error}\n",
+                    batch.revision, batch.id, batch.sequences
+                ))?;
+                Some(error)
+            }
+        };
+        // Left in place only if the halt file could not be written: the next start then halts
+        self.clear_in_flight()?;
+        if let Some(error) = failure {
+            return Err(error);
         }
         info!(
             "Revision {}: {} nodes, {} ways and {} relations changed, {} ways and {} relations moved",
@@ -404,18 +454,74 @@ impl Sink for QleverSink {
 }
 
 impl QleverSink {
-    /// Writes the halt file: sending the batch again onto what QLever may have of it can bring back what it deleted or
-    /// duplicate what it inserted, so `update` refuses to run until someone has looked.
-    fn halt(&self, batch: &Batch<'_>, error: &QleverError) -> Result<(), QleverError> {
-        let text = format!(
-            "A request of revision {} (state {}, diffs {:?}) failed and may have left part of itself in QLever: {error}\n",
-            batch.revision, batch.id, batch.sequences
-        );
-        fs::write(&self.halt_file, text).map_err(|source| QleverError::Halt {
-            path: self.halt_file.clone(),
-            source,
+    /// The marker in QLever, if it has one.
+    fn marker(&self) -> Result<Option<Applied>, QleverError> {
+        let result = self.post(
+            "application/sparql-query",
+            "text/tab-separated-values",
+            None,
+            false,
+            &sparql::marker_query(),
+        )?;
+        sparql::parse_marker(&result).map_err(QleverError::Marker)
+    }
+
+    /// The batch the [`IN_FLIGHT`] file names, if the file is there.
+    fn read_in_flight(&self) -> Result<Option<Applied>, QleverError> {
+        let path = &self.in_flight_file;
+        let text = match fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(source) => {
+                return Err(QleverError::File {
+                    path: path.clone(),
+                    source,
+                });
+            }
+        };
+        parse_applied(text.trim()).map(Some).map_err(|_| {
+            QleverError::InFlight(format!(
+                "{} is not `<state id>:<revision>:<sequence>`: {text:?}. Check QLever's data, and delete the file.",
+                path.display()
+            ))
         })
     }
+
+    /// Removes the [`IN_FLIGHT`] file, if it is there.
+    fn clear_in_flight(&self) -> Result<(), QleverError> {
+        match fs::remove_file(&self.in_flight_file) {
+            Err(source) if source.kind() != io::ErrorKind::NotFound => Err(QleverError::File {
+                path: self.in_flight_file.clone(),
+                source,
+            }),
+            _ => Ok(()),
+        }
+    }
+
+    /// Writes the halt file: sending the batch again onto what QLever may have of it can bring back what it deleted or
+    /// duplicate what it inserted, so `update` refuses to run until someone has looked.
+    fn halt(&self, text: &str) -> Result<(), QleverError> {
+        write_durable(&self.halt_file, text)
+    }
+}
+
+/// Writes `text` to `path` so that a crash leaves the file either as it was or as written: to a temporary file that is
+/// synced, then renamed over `path`, and the directory is synced.
+fn write_durable(path: &Path, text: &str) -> Result<(), QleverError> {
+    let file_error = |source| QleverError::File {
+        path: path.to_owned(),
+        source,
+    };
+    let temporary = path.with_extension("tmp");
+    let write = || -> io::Result<()> {
+        let mut file = fs::File::create(&temporary)?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        fs::rename(&temporary, path)?;
+        let dir = path.parent().filter(|d| !d.as_os_str().is_empty());
+        fs::File::open(dir.unwrap_or_else(|| Path::new(".")))?.sync_all()
+    };
+    write().map_err(file_error)
 }
 
 /// Turns the changes of a batch into the SPARQL UPDATE request that brings QLever up to date with them.
@@ -540,6 +646,13 @@ impl Lookup for StateLookup<'_> {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{BufRead as _, BufReader, Read as _};
+    use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
+    use std::thread::{self, JoinHandle};
+
+    use tempfile::TempDir;
+
     use super::*;
 
     const OPTIONS: Options = Options {
@@ -557,6 +670,7 @@ mod tests {
             token: Some(Token("secret-value".to_owned())),
             options: OPTIONS,
             halt_file: PathBuf::from("halted"),
+            in_flight_file: PathBuf::from("in-flight"),
         };
         let shown = format!("{sink:?}");
         assert!(!shown.contains("secret-value"), "{shown}");
@@ -569,7 +683,7 @@ mod tests {
             "http://x/",
             Some("OSM2RDF_NO_SUCH_TOKEN"),
             OPTIONS,
-            PathBuf::from("halted"),
+            Path::new("."),
         )
         .unwrap_err();
         assert!(err.to_string().contains("OSM2RDF_NO_SUCH_TOKEN"), "{err}");
@@ -599,5 +713,102 @@ mod tests {
         assert!(!http(ureq::Error::ConnectionFailed).may_be_partial());
         assert!(!http(ureq::Error::HostNotFound).may_be_partial());
         assert!(!QleverError::Marker(String::new()).may_be_partial());
+    }
+
+    /// A QLever that answers `answers.len()` requests, each with the next answer (a TSV result for a query), and
+    /// records their bodies.
+    fn fake_qlever(
+        answers: Vec<&'static str>,
+    ) -> (String, Arc<Mutex<Vec<String>>>, JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let bodies = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&bodies);
+        let server = thread::spawn(move || {
+            for answer in answers {
+                let (stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream);
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap();
+                    }
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                recorded
+                    .lock()
+                    .unwrap()
+                    .push(String::from_utf8(body).unwrap());
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                    answer.len()
+                );
+                reader.into_inner().write_all(response.as_bytes()).unwrap();
+            }
+        });
+        (url, bodies, server)
+    }
+
+    const SENT: Applied = Applied {
+        id: 7,
+        revision: 3,
+        sequence: 30,
+    };
+
+    /// A sink for `url` with a state directory in which a request of [`SENT`] was on its way.
+    fn killed_in_flight(url: &str) -> (QleverSink, TempDir) {
+        let dir = TempDir::new().unwrap();
+        let sink = QleverSink::new(url, None, OPTIONS, dir.path()).unwrap();
+        write_durable(&sink.in_flight_file, &format_applied(SENT)).unwrap();
+        (sink, dir)
+    }
+
+    #[test]
+    fn a_request_in_flight_that_qlever_has_is_not_sent_again() {
+        let (url, bodies, server) = fake_qlever(vec!["?m\n\"7:3:30\"\n"]);
+        let (mut sink, dir) = killed_in_flight(&url);
+        assert_eq!(sink.applied().unwrap(), Some(SENT));
+        server.join().unwrap();
+        assert_eq!(
+            bodies.lock().unwrap().len(),
+            1,
+            "only the marker is asked for"
+        );
+        assert!(!dir.path().join(IN_FLIGHT).exists());
+        assert!(!dir.path().join(HALT).exists());
+    }
+
+    #[test]
+    fn a_request_in_flight_that_qlever_does_not_have_halts_without_a_request() {
+        for marker in ["?m\n\"7:2:20\"\n", "?m\n"] {
+            let (url, bodies, server) = fake_qlever(vec![marker]);
+            let (mut sink, dir) = killed_in_flight(&url);
+            let error = sink.applied().unwrap_err();
+            server.join().unwrap();
+            assert!(matches!(error, QleverError::InFlight(_)), "{error}");
+            let halt = fs::read_to_string(dir.path().join(HALT)).unwrap();
+            assert!(halt.contains("7:3:30"), "{halt}");
+            let bodies = bodies.lock().unwrap();
+            assert!(bodies.iter().all(|b| b.contains("SELECT")), "{bodies:?}");
+            assert_eq!(bodies.len(), 1);
+            // So that a restart after the operator deleted the halt file does not halt again for the same request
+            assert!(!dir.path().join(IN_FLIGHT).exists());
+        }
+    }
+
+    #[test]
+    fn without_a_request_in_flight_the_marker_is_what_applied_says() {
+        let (url, _, server) = fake_qlever(vec!["?m\n\"7:2:20\"\n"]);
+        let dir = TempDir::new().unwrap();
+        let mut sink = QleverSink::new(&url, None, OPTIONS, dir.path()).unwrap();
+        let marker = sink.applied().unwrap().unwrap();
+        server.join().unwrap();
+        assert_eq!((marker.revision, marker.sequence), (2, 20));
     }
 }
