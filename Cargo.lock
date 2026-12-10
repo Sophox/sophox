@@ -1272,7 +1272,7 @@ dependencies = [
 [[package]]
 name = "osmflow"
 version = "0.15.0"
-source = "git+https://github.com/nyurik/osmflow?branch=feat%2Fstate#75b01b1ae7514f13283eb453ad1e2afb648168f2"
+source = "git+https://github.com/nyurik/osmflow?branch=feat%2Fstate#ecb5b73321cd027c73c502b90efd8e3cca519071"
 dependencies = [
  "buffa",
  "bytemuck",
@@ -1293,7 +1293,7 @@ dependencies = [
 [[package]]
 name = "osmflow-state"
 version = "0.1.0"
-source = "git+https://github.com/nyurik/osmflow?branch=feat%2Fstate#75b01b1ae7514f13283eb453ad1e2afb648168f2"
+source = "git+https://github.com/nyurik/osmflow?branch=feat%2Fstate#ecb5b73321cd027c73c502b90efd8e3cca519071"
 dependencies = [
  "crossbeam-channel",
  "ctrlc",
