@@ -26,13 +26,13 @@
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::env::{self, VarError};
-use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use std::{fmt, fs, io};
 
-use anyhow::Context as _;
+use anyhow::{Context as _, bail};
 use clap::Args;
-use log::info;
+use log::{info, warn};
 use osmflow_state::osmflow::osc::Replication;
 use osmflow_state::osmflow::{Location, Member};
 use osmflow_state::{
@@ -52,6 +52,10 @@ pub const PLANET_URL: &str = "https://planet.openstreetmap.org/replication/minut
 /// diffs changed. QLever's own limit of a query is shorter, and cuts a request it applies in parts.
 const UPDATE_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 
+/// The file in the state directory that stops `update` after a failure that may have left part of a batch in QLever.
+/// Sent again onto it, a batch can bring back what it deleted or duplicate what it inserted (see [`crate::sparql`]).
+pub const HALT: &str = "halted";
+
 /// How many ways or relations that only moved are read from the state at once.
 const MOVED_READ: usize = 1000;
 
@@ -60,25 +64,29 @@ const MOVED_READ: usize = 1000;
 pub struct ReplicationArgs {
     /// The replication stream to read: the URL of a server (`http://` or `https://`), or a directory laid out as a
     /// server is (`state.txt` and `000/000/001.osc.gz` with `000/000/001.state.txt`), as a path or a `file://` URL.
-    /// The default is the stream the state is of, or for `init-state` the planet's minutely diffs. The diffs of a
-    /// server are kept in a `replication` directory in the state directory.
+    /// For `init-state` the default is the planet's minutely diffs; `update` reads the stream the state was made
+    /// from, if it was a server's, and needs this flag otherwise. The diffs of a server are kept in a `replication`
+    /// directory in the state directory.
     #[arg(long, value_name = "url")]
     replication_url: Option<String>,
 }
 
 impl ReplicationArgs {
-    /// The stream, which `recorded` is the URL of, if the state names one.
-    fn open(&self, recorded: Option<&str>, state_dir: &Path) -> Replication {
-        let url = self
-            .replication_url
-            .as_deref()
-            .or(recorded)
-            .unwrap_or(PLANET_URL);
+    /// The stream of `url`, which must be an `http(s)://` or `file://` URL or a path of a directory that exists.
+    fn open(url: &str, state_dir: &Path) -> anyhow::Result<Replication> {
         if url.starts_with("http://") || url.starts_with("https://") {
-            Replication::http(url, state_dir.join("replication"))
-        } else {
-            Replication::local(url.strip_prefix("file://").unwrap_or(url))
+            return Ok(Replication::http(url, state_dir.join("replication")));
         }
+        let path = url.strip_prefix("file://").unwrap_or(url);
+        if let Some((scheme, _)) = path.split_once("://") {
+            bail!(
+                "--replication-url {url}: the scheme {scheme}:// is not one of http, https and file"
+            );
+        }
+        if !Path::new(path).is_dir() {
+            bail!("--replication-url {url}: not a directory");
+        }
+        Ok(Replication::local(path))
     }
 }
 
@@ -100,10 +108,17 @@ pub struct InitStateArgs {
 
 /// Runs the `init-state` command: makes the state, without tags, of a PBF file.
 pub fn init_state(args: &InitStateArgs) -> anyhow::Result<()> {
-    let replication = args.replication.open(None, &args.state_dir);
+    let url = args
+        .replication
+        .replication_url
+        .as_deref()
+        .unwrap_or(PLANET_URL);
+    let replication = ReplicationArgs::open(url, &args.state_dir)?;
     let opts = ImportOpts {
         tags: false,
-        replication_url: args.replication.replication_url.clone(),
+        // Only a server's stream is one to continue from: a directory is for a test, and not where the data goes on
+        replication_url: (url.starts_with("http://") || url.starts_with("https://"))
+            .then(|| url.to_owned()),
         sequence: args.sequence,
     };
     let stats = StateBuilder::import(&args.state_dir, &args.input_file, Some(&replication), &opts)
@@ -143,12 +158,24 @@ pub struct UpdateArgs {
 /// Runs the `update` command: applies the diffs after the state's sequence to it and to QLever, and keeps doing it
 /// as new diffs come, until `--once` or a signal ends it. A signal lets the batch in progress finish first.
 pub fn update(args: &UpdateArgs) -> anyhow::Result<()> {
+    let halt_file = args.state_dir.join(HALT);
+    if let Ok(reason) = fs::read_to_string(&halt_file) {
+        bail!(
+            "stopped by {}: {}Check QLever's data, or rebuild the index, and then delete the file.",
+            halt_file.display(),
+            reason
+        );
+    }
     let mut state = State::open(&args.state_dir)
         .with_context(|| format!("opening the state in {}", args.state_dir.display()))?;
     let position = state.position()?;
-    let replication = args
+    let url = args
         .replication
-        .open(position.url.as_deref(), &args.state_dir);
+        .replication_url
+        .as_deref()
+        .or(position.url.as_deref())
+        .context("the state names no stream of diffs: give --replication-url")?;
+    let replication = ReplicationArgs::open(url, &args.state_dir)?;
 
     let stop = Stop::new();
     let _signals = stop.on_signals(|_| info!("Stopping once the batch in progress is done"))?;
@@ -168,6 +195,7 @@ pub fn update(args: &UpdateArgs) -> anyhow::Result<()> {
         &args.sparql_url,
         args.access_token_env.as_deref(),
         args.conversion.options(),
+        halt_file,
     )?;
     info!("Updating from diff {}", position.sequence + 1);
     let stats = state.follow(&replication, &mut sink, &opts)?;
@@ -177,7 +205,7 @@ pub fn update(args: &UpdateArgs) -> anyhow::Result<()> {
 
 /// What can go wrong sending a batch.
 #[derive(Debug, thiserror::Error)]
-pub enum SinkError {
+pub enum QleverError {
     /// The state cannot be read.
     #[error(transparent)]
     State(#[from] StateStoreError),
@@ -197,6 +225,27 @@ pub enum SinkError {
     /// What QLever has as the marker is not one.
     #[error("{0}")]
     Marker(String),
+    /// The file that stops the updater could not be written.
+    #[error("writing {path}: {source}")]
+    Halt { path: PathBuf, source: io::Error },
+}
+
+impl QleverError {
+    /// Whether a request that failed with this may have been applied in part, or in whole with the answer lost: not if
+    /// QLever could not be reached, or refused the request for what it is (a query it cannot parse, no right to update),
+    /// as it then does nothing.
+    pub fn may_be_partial(&self) -> bool {
+        match self {
+            Self::Http { source, .. } => !matches!(
+                source,
+                ureq::Error::ConnectionFailed | ureq::Error::HostNotFound
+            ),
+            Self::Status { status, .. } => {
+                !(400..500).contains(status) || matches!(status, 408 | 429)
+            }
+            Self::State(_) | Self::Token { .. } | Self::Marker(_) | Self::Halt { .. } => false,
+        }
+    }
 }
 
 /// The access token, which is not shown by `Debug`.
@@ -214,24 +263,33 @@ impl fmt::Debug for Token {
 /// The request is applied by QLever as a whole, and ends with the marker that [`applied`](Sink::applied) reads: a
 /// batch that has the marker is there. One that failed midway, without QLever crashing, can have left part of itself in
 /// QLever's memory, which a later update publishes; sending it again can then leave triples it deleted, or duplicates
-/// of those it inserted.
+/// of those it inserted. So after such a failure (see [`QleverError::may_be_partial`]), if QLever has no marker of the
+/// batch, the sink writes the [`HALT`] file, and `update` refuses to run until it is deleted.
 #[derive(Debug)]
 pub struct QleverSink {
     agent: Agent,
     url: String,
     token: Option<Token>,
     options: Options,
+    /// Where a failure that may have left QLever with part of a batch is written, to stop the updater (see [`HALT`]).
+    halt_file: PathBuf,
 }
 
 impl QleverSink {
     /// A sink that sends to the SPARQL endpoint `url`, with the access token in the environment variable
-    /// `token_env` if there is one, and renders objects with `options`.
-    pub fn new(url: &str, token_env: Option<&str>, options: Options) -> Result<Self, SinkError> {
+    /// `token_env` if there is one, and renders objects with `options`. A failure that may have left part of a batch in
+    /// QLever is written to `halt_file`.
+    pub fn new(
+        url: &str,
+        token_env: Option<&str>,
+        options: Options,
+        halt_file: PathBuf,
+    ) -> Result<Self, QleverError> {
         let token = token_env
             .map(|name| {
                 env::var(name)
                     .map(Token)
-                    .map_err(|source| SinkError::Token {
+                    .map_err(|source| QleverError::Token {
                         name: name.to_owned(),
                         source,
                     })
@@ -246,6 +304,7 @@ impl QleverSink {
             url: url.to_owned(),
             token,
             options,
+            halt_file,
         })
     }
 
@@ -255,9 +314,10 @@ impl QleverSink {
         content_type: &str,
         accept: &str,
         timeout: Option<Duration>,
+        with_token: bool,
         body: &str,
-    ) -> Result<String, SinkError> {
-        let http = |source| SinkError::Http {
+    ) -> Result<String, QleverError> {
+        let http = |source| QleverError::Http {
             url: self.url.clone(),
             source,
         };
@@ -269,7 +329,7 @@ impl QleverSink {
         if let Some(timeout) = timeout {
             request = request.query("timeout", format!("{}s", timeout.as_secs()));
         }
-        if let Some(Token(token)) = &self.token {
+        if let (true, Some(Token(token))) = (with_token, &self.token) {
             request = request.header("Authorization", format!("Bearer {token}"));
         }
         let mut response = request.send(body).map_err(http)?;
@@ -278,7 +338,7 @@ impl QleverSink {
         if (200..300).contains(&status) {
             return Ok(answer);
         }
-        Err(SinkError::Status {
+        Err(QleverError::Status {
             url: self.url.clone(),
             status,
             body: answer.chars().take(500).collect(),
@@ -287,29 +347,46 @@ impl QleverSink {
 }
 
 impl Sink for QleverSink {
-    type Error = SinkError;
+    type Error = QleverError;
 
     /// What the marker says: the state and revision of the last batch that went through, none if QLever has no marker.
     ///
-    /// It is read by a query, which needs no token.
-    fn applied(&mut self) -> Result<Option<Applied>, SinkError> {
+    /// It is read by a query, which is sent without the token: QLever answers queries to anyone.
+    fn applied(&mut self) -> Result<Option<Applied>, QleverError> {
         let result = self.post(
             "application/sparql-query",
             "text/tab-separated-values",
             None,
+            false,
             &sparql::marker_query(),
         )?;
-        sparql::parse_marker(&result).map_err(SinkError::Marker)
+        sparql::parse_marker(&result).map_err(QleverError::Marker)
     }
 
-    fn apply(&mut self, batch: &Batch<'_>) -> Result<(), SinkError> {
+    fn apply(&mut self, batch: &Batch<'_>) -> Result<(), QleverError> {
         let request = render_batch(batch, &self.options)?;
-        self.post(
+        let sent = self.post(
             "application/sparql-update",
             "*/*",
             Some(UPDATE_TIMEOUT),
+            true,
             &request,
-        )?;
+        );
+        if let Err(error) = sent {
+            if !error.may_be_partial() {
+                return Err(error);
+            }
+            // The answer may only have been lost: QLever has the batch if it has the marker
+            let this = Applied {
+                id: batch.id,
+                revision: batch.revision,
+            };
+            if self.applied().ok().flatten() != Some(this) {
+                self.halt(batch, &error)?;
+                return Err(error);
+            }
+            warn!("QLever has revision {} though: {error}", batch.revision);
+        }
         info!(
             "Revision {}: {} nodes, {} ways and {} relations changed, {} ways and {} relations moved",
             batch.revision,
@@ -320,6 +397,21 @@ impl Sink for QleverSink {
             batch.moved_relations.len(),
         );
         Ok(())
+    }
+}
+
+impl QleverSink {
+    /// Writes the halt file: sending the batch again onto what QLever may have of it can bring back what it deleted or
+    /// duplicate what it inserted, so `update` refuses to run until someone has looked.
+    fn halt(&self, batch: &Batch<'_>, error: &QleverError) -> Result<(), QleverError> {
+        let text = format!(
+            "A request of revision {} (state {}, diffs {:?}) failed and may have left part of itself in QLever: {error}\n",
+            batch.revision, batch.id, batch.sequences
+        );
+        fs::write(&self.halt_file, text).map_err(|source| QleverError::Halt {
+            path: self.halt_file.clone(),
+            source,
+        })
     }
 }
 
@@ -457,6 +549,7 @@ mod tests {
             url: "http://localhost:7001/".to_owned(),
             token: Some(Token("secret-value".to_owned())),
             options: OPTIONS,
+            halt_file: PathBuf::from("halted"),
         };
         let shown = format!("{sink:?}");
         assert!(!shown.contains("secret-value"), "{shown}");
@@ -465,7 +558,39 @@ mod tests {
 
     #[test]
     fn a_missing_token_variable_is_an_error_that_names_it() {
-        let err = QleverSink::new("http://x/", Some("OSM2RDF_NO_SUCH_TOKEN"), OPTIONS).unwrap_err();
+        let err = QleverSink::new(
+            "http://x/",
+            Some("OSM2RDF_NO_SUCH_TOKEN"),
+            OPTIONS,
+            PathBuf::from("halted"),
+        )
+        .unwrap_err();
         assert!(err.to_string().contains("OSM2RDF_NO_SUCH_TOKEN"), "{err}");
+    }
+
+    fn answered(status: u16) -> QleverError {
+        QleverError::Status {
+            url: String::new(),
+            status,
+            body: String::new(),
+        }
+    }
+
+    #[test]
+    fn only_a_failure_that_may_have_applied_something_halts() {
+        for status in [408, 429, 500, 502, 503, 504] {
+            assert!(answered(status).may_be_partial(), "{status}");
+        }
+        for status in [400, 401, 403, 404, 413] {
+            assert!(!answered(status).may_be_partial(), "{status}");
+        }
+        let http = |source| QleverError::Http {
+            url: String::new(),
+            source,
+        };
+        assert!(http(ureq::Error::Timeout(ureq::Timeout::Global)).may_be_partial());
+        assert!(!http(ureq::Error::ConnectionFailed).may_be_partial());
+        assert!(!http(ureq::Error::HostNotFound).may_be_partial());
+        assert!(!QleverError::Marker(String::new()).may_be_partial());
     }
 }

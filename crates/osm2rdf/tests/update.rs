@@ -6,20 +6,25 @@ use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
+use clap::Parser as _;
 use flate2::Compression;
 use flate2::write::GzEncoder;
+use osm2rdf::ConvertArgs;
 use osm2rdf::render::Options;
 use osm2rdf::update::render_batch;
 use osmflow_state::osmflow::osc::Replication;
 use osmflow_state::{Applied, Batch, FollowOpts, ImportOpts, Sink, State, StateBuilder};
 use tempfile::TempDir;
 
-const OPTIONS: Options = Options {
-    way_geo: true,
-    add_rel_loc: true,
-    geometry: true,
-    max_geometry_bytes: usize::MAX,
-};
+/// What `osm2rdf update` renders with when it is given no conversion flags.
+fn options() -> Options {
+    #[derive(clap::Parser)]
+    struct NoFlags {
+        #[command(flatten)]
+        conversion: ConvertArgs,
+    }
+    NoFlags::parse_from(["update"]).conversion.options()
+}
 
 /// Keeps the requests it is sent, and the marker of the last, as QLever does.
 #[derive(Default)]
@@ -37,7 +42,7 @@ impl Sink for Recorder {
 
     fn apply(&mut self, batch: &Batch<'_>) -> Result<(), Infallible> {
         self.requests
-            .push(render_batch(batch, &OPTIONS).expect("the state can be read"));
+            .push(render_batch(batch, &options()).expect("the state can be read"));
         self.applied = Some(Applied {
             id: batch.id,
             revision: batch.revision,

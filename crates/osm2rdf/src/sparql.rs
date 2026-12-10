@@ -229,19 +229,24 @@ pub fn marker_query() -> String {
 }
 
 /// The marker from the tab-separated result of [`marker_query`]: none if there is no row, an error with what was found
-/// if it is not one value of `<state id>:<revision>`.
+/// if the result is not the header `?m` and at most one value `"<state id>:<revision>"`.
 pub fn parse_marker(result: &str) -> Result<Option<Applied>, String> {
-    let mut rows = result.lines().skip(1).filter(|row| !row.is_empty());
+    let malformed = || format!("the marker is not `<state id>:<revision>`: {result:?}");
+    let mut rows = result.lines();
+    if rows.next() != Some("?m") {
+        return Err(malformed());
+    }
+    let mut rows = rows.filter(|row| !row.is_empty());
     let Some(row) = rows.next() else {
         return Ok(None);
     };
-    let malformed = || format!("the marker is not `<state id>:<revision>`: {result:?}");
     if rows.next().is_some() {
         return Err(malformed());
     }
     let (id, revision) = row
-        .trim_matches('"')
-        .rsplit_once(':')
+        .strip_prefix('"')
+        .and_then(|row| row.strip_suffix('"'))
+        .and_then(|value| value.rsplit_once(':'))
         .ok_or_else(malformed)?;
     Ok(Some(Applied {
         id: id.parse().map_err(|_| malformed())?,
@@ -337,11 +342,15 @@ mod tests {
                 revision: 12
             }))
         );
-        assert_eq!(
-            parse_marker("?m\n3:4\n"),
-            Ok(Some(Applied { id: 3, revision: 4 }))
-        );
-        for bad in ["?m\n\"x\"\n", "?m\n\"1:\"\n", "?m\n\"1:2\"\n\"1:3\"\n"] {
+        for bad in [
+            "?m\n\"x\"\n",
+            "?m\n\"1:\"\n",
+            "?m\n\"1:2\"\n\"1:3\"\n",
+            "?m\n3:4\n",
+            "?m\n\"\"1:2\"\"\n",
+            "?x\n\"1:2\"\n",
+            "\"1:2\"\n",
+        ] {
             assert!(
                 parse_marker(bad).unwrap_err().contains("not `<state id>"),
                 "{bad}"

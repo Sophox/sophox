@@ -9,7 +9,9 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 FIXTURES="$ROOT/crates/osm2rdf/tests/fixtures/osm2rdf"
 UPDATE_FIXTURES="$ROOT/crates/osm2rdf/tests/fixtures/update"
-OSM2RDF="$ROOT/target/release/osm2rdf"
+TARGET="$(cargo metadata --format-version 1 --no-deps --manifest-path "$ROOT/Cargo.toml" |
+  python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')"
+OSM2RDF="$TARGET/release/osm2rdf"
 PBF="${1:-$FIXTURES/dense_sophox.osm.pbf}"
 # The second file is only for the default run: the queries on its geometries
 GEOMETRY_PBF=""
@@ -35,7 +37,7 @@ cargo build --release --bins --manifest-path "$ROOT/Cargo.toml"
 # The image of the binary just built, not docker/rust.Dockerfile's build: that cannot get osmflow-state until it is
 # published (see docs/planet-import.md). Temporary.
 mkdir -p "$WORK/proxy"
-cp "$ROOT/target/release/sparql-proxy" "$WORK/proxy/"
+cp "$TARGET/release/sparql-proxy" "$WORK/proxy/"
 docker build -q -t sophox/sparql-proxy:e2e -f - "$WORK/proxy" >/dev/null <<'DOCKERFILE'
 FROM debian:trixie-slim
 COPY sparql-proxy /usr/local/bin/
