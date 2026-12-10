@@ -17,7 +17,7 @@ use crate::rdf::{self, GEOMETRY_PREDICATES};
 use crate::str_builder::XsdGeometryIri;
 use crate::utils::Element;
 
-/// The predicate of the marker, on `osmroot:`: `"<state id>:<revision>"` of the last batch the store has.
+/// The predicate of the marker, on `osmroot:`: `"<state id>:<revision>:<sequence>"` of the last batch the store has.
 const MARKER: &str = "osmroot: osmm:applied";
 
 /// The statements of an object, with the inserts that SPARQL cannot read as they are.
@@ -77,7 +77,10 @@ impl Update {
 
     /// Replaces the marker with the batch that this request is.
     pub fn replace_marker(&mut self, applied: Applied) {
-        self.marker = Some(format!("\"{}:{}\"", applied.id, applied.revision));
+        self.marker = Some(format!(
+            "\"{}:{}:{}\"",
+            applied.id, applied.revision, applied.sequence
+        ));
     }
 
     fn insert(&mut self, subject: &str, text: &str) {
@@ -229,9 +232,10 @@ pub fn marker_query() -> String {
 }
 
 /// The marker from the tab-separated result of [`marker_query`]: none if there is no row, an error with what was found
-/// if the result is not the header `?m` and at most one value `"<state id>:<revision>"`.
+/// if the result is not the header `?m` and at most one value `"<state id>:<revision>:<sequence>"`: a marker of
+/// two numbers, from before the sequence was recorded, is an error that says to import again.
 pub fn parse_marker(result: &str) -> Result<Option<Applied>, String> {
-    let malformed = || format!("the marker is not `<state id>:<revision>`: {result:?}");
+    let malformed = || format!("the marker is not `<state id>:<revision>:<sequence>`: {result:?}");
     let mut rows = result.lines();
     if rows.next() != Some("?m") {
         return Err(malformed());
@@ -243,14 +247,26 @@ pub fn parse_marker(result: &str) -> Result<Option<Applied>, String> {
     if rows.next().is_some() {
         return Err(malformed());
     }
-    let (id, revision) = row
+    let value = row
         .strip_prefix('"')
         .and_then(|row| row.strip_suffix('"'))
-        .and_then(|value| value.rsplit_once(':'))
         .ok_or_else(malformed)?;
+    let mut parts = value.splitn(3, ':');
+    let (Some(id), Some(revision), Some(sequence)) = (parts.next(), parts.next(), parts.next())
+    else {
+        return if value.split(':').count() == 2 {
+            Err(format!(
+                "the marker {value:?} is of an old format, without the sequence: import again"
+            ))
+        } else {
+            Err(malformed())
+        };
+    };
+    let number = |text: &str| text.parse().map_err(|_| malformed());
     Ok(Some(Applied {
         id: id.parse().map_err(|_| malformed())?,
-        revision: revision.parse().map_err(|_| malformed())?,
+        revision: number(revision)?,
+        sequence: number(sequence)?,
     }))
 }
 
@@ -318,10 +334,11 @@ mod tests {
         update.replace_marker(Applied {
             id: -7,
             revision: 12,
+            sequence: 345,
         });
         assert_eq!(
             operations(&update).split_once(" ;\n").unwrap().1,
-            "DELETE WHERE { osmroot: osmm:applied ?m } ;\nINSERT DATA { osmroot: osmm:applied \"-7:12\" }"
+            "DELETE WHERE { osmroot: osmm:applied ?m } ;\nINSERT DATA { osmroot: osmm:applied \"-7:12:345\" }"
         );
         update.replace_modified(1_388_534_400_000);
         let sparql = operations(&update);
@@ -336,20 +353,22 @@ mod tests {
     fn the_marker_is_read_back() {
         assert_eq!(parse_marker("?m\n"), Ok(None));
         assert_eq!(
-            parse_marker("?m\n\"-7:12\"\n"),
+            parse_marker("?m\n\"-7:12:345\"\n"),
             Ok(Some(Applied {
                 id: -7,
-                revision: 12
+                revision: 12,
+                sequence: 345
             }))
         );
         for bad in [
             "?m\n\"x\"\n",
-            "?m\n\"1:\"\n",
-            "?m\n\"1:2\"\n\"1:3\"\n",
-            "?m\n3:4\n",
-            "?m\n\"\"1:2\"\"\n",
-            "?x\n\"1:2\"\n",
-            "\"1:2\"\n",
+            "?m\n\"1:2:\"\n",
+            "?m\n\"1:2:3:4\"\n",
+            "?m\n\"1:2:3\"\n\"1:2:4\"\n",
+            "?m\n3:4:5\n",
+            "?m\n\"\"1:2:3\"\"\n",
+            "?x\n\"1:2:3\"\n",
+            "\"1:2:3\"\n",
         ] {
             assert!(
                 parse_marker(bad).unwrap_err().contains("not `<state id>"),
@@ -357,6 +376,25 @@ mod tests {
             );
         }
         assert!(marker_query().ends_with("SELECT ?m WHERE { osmroot: osmm:applied ?m }"));
+    }
+
+    #[test]
+    fn a_marker_without_the_sequence_is_refused() {
+        let error = parse_marker("?m\n\"-7:12\"\n").unwrap_err();
+        assert!(error.contains("import again"), "{error}");
+    }
+
+    #[test]
+    fn the_marker_written_is_the_marker_read() {
+        let applied = Applied {
+            id: i64::MIN,
+            revision: u64::MAX - 1,
+            sequence: u64::MAX,
+        };
+        let mut update = Update::default();
+        update.replace_marker(applied);
+        let written = update.marker.unwrap();
+        assert_eq!(parse_marker(&format!("?m\n{written}\n")), Ok(Some(applied)));
     }
 
     #[test]

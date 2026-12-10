@@ -3,8 +3,10 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.dependencies]
-osmflow = { version = "0.15", default-features = false }
-osmflow-state = { version = "0.1", features = ["signals", "http"] }
+# Builds from osmflow's feat/state branch until osmflow-state is published.
+osmflow = { git = "https://github.com/nyurik/osmflow", branch = "feat/state", default-features = false }
+# Builds from osmflow's feat/state branch until osmflow-state is published.
+osmflow-state = { git = "https://github.com/nyurik/osmflow", branch = "feat/state", features = ["signals", "http"] }
 
 [workspace.package]
 edition = "2024"

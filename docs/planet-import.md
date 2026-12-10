@@ -2,15 +2,7 @@
 
 Run by hand, once, on the new server (24 CPUs, 125 GB RAM, 3.5 TB disk, Docker 29 with Compose v5). Afterwards the stack runs by itself: minutely updates and a weekly index rebuild.
 
-The updater (`osm2rdf init-state` and `osm2rdf update`) uses `osmflow-state`, which is not published yet. Until it is, **`docker build` and CI cannot build `osm2rdf`**, and the images below must come from a build on a machine that has osmflow. To build there, make an untracked `.cargo/config.toml` in the repository (it is in `.gitignore`) that patches the two crates to a revision of the osmflow repository:
-
-```toml
-[patch.crates-io]
-osmflow = { git = "file:///path/to/osmflow", rev = "0ba91c62b8355df1542833eca2b865f3ce8baf1f" }
-osmflow-state = { git = "file:///path/to/osmflow", rev = "0ba91c62b8355df1542833eca2b865f3ce8baf1f" }
-```
-
-While the override is active, `Cargo.lock` shows as modified, naming that local checkout: do not commit it, and build without `--locked`. When osmflow-state is published, remove the file and regenerate the lock.
+The updater (`osm2rdf init-state` and `osm2rdf update`) uses `osmflow-state`, which is not published yet. Until a release, `osmflow` and `osmflow-state` are built from the `feat/state` branch of [osmflow](https://github.com/nyurik/osmflow) on GitHub, at the commit `Cargo.lock` pins, so `docker build` and CI fetch them with no extra setup.
 
 Paths used below (change them if you like, but keep `SOPHOX_DATA` the same in `docker/.env`):
 
@@ -171,7 +163,7 @@ docker compose --profile updater up -d --build
 docker compose logs -f osm2rdf-update
 ```
 
-The service runs `osm2rdf update --state-dir /data/state --sparql-url http://qlever:7001/ --access-token-env QLEVER_ACCESS_TOKEN`. It applies the diffs after the state's sequence, up to 60 at a time (`--max-diffs`), and then waits for newer ones (`--wait`, 60 seconds; `--once` stops instead). Each batch goes to QLever as one SPARQL UPDATE request (with `?timeout=3600s`) with the token as a bearer token; the state keeps its place only after QLever has taken the whole request. The request ends with a marker, `osmroot: osmm:applied "<state id>:<revision>"`, which `update` reads back (with a query, without the token) before each run: a batch QLever has is not sent again, and osmflow-state refuses an index that another state brought up to date. A stop (SIGTERM) lets the batch in progress finish.
+The service runs `osm2rdf update --state-dir /data/state --sparql-url http://qlever:7001/ --access-token-env QLEVER_ACCESS_TOKEN`. It applies the diffs after the state's sequence, up to 60 at a time (`--max-diffs`), and then waits for newer ones (`--wait`, 60 seconds; `--once` stops instead). Each batch goes to QLever as one SPARQL UPDATE request (with `?timeout=3600s`) with the token as a bearer token; the state keeps its place only after QLever has taken the whole request. The request ends with a marker, `osmroot: osmm:applied "<state id>:<revision>:<sequence>"`, which `update` reads back (with a query, without the token) before each run: a batch QLever has is not sent again, and osmflow-state refuses an index that another state, or the same state at another sequence, brought up to date. A marker without the sequence, from an older version, is refused: import again. A stop (SIGTERM) lets the batch in progress finish.
 
 The conversion flags of `update` (`--skip-geometry`, `--add-rel-loc`, and the others `parse` takes) must be the ones the index was made with.
 

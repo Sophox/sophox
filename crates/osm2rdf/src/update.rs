@@ -17,7 +17,7 @@
 //!
 //! A batch is one SPARQL UPDATE request ([`Update`]), which also replaces `osmroot: schema:dateModified` with the time
 //! of the batch's last diff, which is the time of replication, not that of the newest object as after `parse`, and a
-//! marker, `osmroot: osmm:applied`, with the state's identity and revision. The state asks for the marker
+//! marker, `osmroot: osmm:applied`, with the state's identity, revision and the sequence its last diff is. The state asks for the marker
 //! ([`Sink::applied`]) to skip a batch that went through, as when it crashed after QLever took it.
 //!
 //! Objects are rendered with the options that the flags of `parse` give ([`ConvertArgs`]), which must be those of the
@@ -380,6 +380,7 @@ impl Sink for QleverSink {
             let this = Applied {
                 id: batch.id,
                 revision: batch.revision,
+                sequence: *batch.sequences.end(),
             };
             if self.applied().ok().flatten() != Some(this) {
                 self.halt(batch, &error)?;
@@ -484,6 +485,7 @@ pub fn render_batch(batch: &Batch<'_>, options: &Options) -> Result<String, Stat
     update.replace_marker(Applied {
         id: batch.id,
         revision: batch.revision,
+        sequence: *batch.sequences.end(),
     });
     Ok(update.to_sparql())
 }

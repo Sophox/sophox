@@ -126,14 +126,14 @@ environment variable, until `--once`, or for ever (`--max-diffs`, `--wait`). Cre
 their statements replaced or deleted; ways and relations that only moved get a new `osmm:loc` and geometry
 (`render::way_geometry_part` and `render::relation_geometry_part`). `--replication-url` is a server's URL, or a
 `file://` URL or path of a directory laid out as a server is, instead of a server; `init-state` stores only a server's, and `update` needs the flag for a state made from a directory. A batch is one request, which ends
-with a marker (`osmroot: osmm:applied "<state id>:<revision>"`) that `update` reads to skip a batch QLever has.
+with a marker (`osmroot: osmm:applied "<state id>:<revision>:<sequence>"`) that `update` reads to skip a batch QLever has.
 `dateModified` is the replication time of the batch's last diff. The conversion flags of `parse` (`--skip-geometry` and
 the others) must be given to `update` as they were to `parse`. A failure that may have left part of a batch in QLever stops `update` with a `halted` file in the state directory, which
 must be deleted after checking the data. See `src/update.rs`, `src/sparql.rs` and
 [docs/planet-import.md](../../docs/planet-import.md).
 
-osmflow-state is not published yet: a build needs an untracked `.cargo/config.toml` that patches it (see
-[docs/planet-import.md](../../docs/planet-import.md)), and Docker and CI cannot build `osm2rdf` until then.
+osmflow-state is not published yet: `osmflow` and `osmflow-state` are built from the `feat/state` branch of
+[osmflow](https://github.com/nyurik/osmflow) on GitHub (`Cargo.toml`, pinned by `Cargo.lock`) until a release.
 
 ## Relation to the Python importer
 

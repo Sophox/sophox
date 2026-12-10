@@ -46,6 +46,7 @@ impl Sink for Recorder {
         self.applied = Some(Applied {
             id: batch.id,
             revision: batch.revision,
+            sequence: *batch.sequences.end(),
         });
         Ok(())
     }
@@ -121,7 +122,7 @@ fn a_batch_is_one_request_that_ends_with_its_marker() {
     for gone in ["osmnode:12", "osmway:104", "osmrel:205"] {
         assert!(deleted.split_whitespace().any(|t| t == gone), "{deleted}");
     }
-    let marker = format!("INSERT DATA {{ osmroot: osmm:applied \"{id}:2\" }}");
+    let marker = format!("INSERT DATA {{ osmroot: osmm:applied \"{id}:2:2\" }}");
     assert!(request.trim_end().ends_with(&marker), "{request}");
     let modified = request.find("schema:dateModified").unwrap();
     assert!(
@@ -136,7 +137,8 @@ fn each_batch_has_the_revision_of_its_last_diff() {
     let (requests, id, _tmp) = requests("sequence", 1);
     assert_eq!(requests.len(), 3);
     for (i, request) in requests.iter().enumerate() {
-        let marker = format!("\"{id}:{}\"", i + 2);
+        // Each diff is a batch of its own, so the revision and the sequence advance together
+        let marker = format!("\"{id}:{0}:{0}\"", i + 2);
         assert!(request.contains(&marker), "{marker} in {request}");
     }
 }
