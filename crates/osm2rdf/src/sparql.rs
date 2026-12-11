@@ -266,8 +266,8 @@ pub fn date_modified_query() -> String {
 }
 
 /// The time from the tab-separated result of [`date_modified_query`]: none if there is no row, an error with what was
-/// found if the result is not the header `?d` and at most one `"<time>"^^<xsd:dateTime>`, with the time to the second
-/// and in UTC, with or without the `Z`.
+/// found if the result is not the header `?d` and at most one time, to the second and in UTC, with or without the `Z`:
+/// `"<time>"^^<xsd:dateTime>`, or the time alone, which is how QLever writes a dateTime in this format.
 pub fn parse_date_modified(result: &str) -> Result<Option<Timestamp>, String> {
     let malformed = || format!("the time of the latest change is not a dateTime: {result:?}");
     let mut rows = result.lines();
@@ -281,10 +281,10 @@ pub fn parse_date_modified(result: &str) -> Result<Option<Timestamp>, String> {
     if rows.next().is_some() {
         return Err(malformed());
     }
-    let (time, _datatype) = row
-        .strip_prefix('"')
-        .and_then(|row| row.split_once('"'))
-        .ok_or_else(malformed)?;
+    let time = match row.strip_prefix('"') {
+        Some(quoted) => quoted.split_once('"').ok_or_else(malformed)?.0,
+        None => row.trim(),
+    };
     format!("{}Z", time.trim_end_matches('Z'))
         .parse()
         .map(Some)
@@ -439,6 +439,11 @@ mod tests {
         for written in ["2014-01-01T00:00:00", "2014-01-01T00:00:00Z"] {
             assert_eq!(
                 parse_date_modified(&format!("?d\n\"{written}\"{xsd}\n")),
+                Ok(Some(time))
+            );
+            // As QLever answers
+            assert_eq!(
+                parse_date_modified(&format!("?d\n{written}\n")),
                 Ok(Some(time))
             );
         }
