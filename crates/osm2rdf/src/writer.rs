@@ -1,7 +1,11 @@
-//! Writing statements into numbered `osm-000001.ttl.gz` files.
+//! Writing statements into numbered `osm-000001.ttl.gz` files, or into one uncompressed stream.
 //!
 //! Statements come in batches from many threads. One thread cuts them into files of about the maximum size, and
 //! several others compress and write the files, as the Python importer's writer processes do.
+//!
+//! In stream mode ([`Writer::start_stream`]) a single thread writes the statements in the order they come, as one
+//! Turtle document: the prefixes once at its start, every statement ending a line with ` .`, and the latest
+//! modification time once at its end. That is what a reader that parses in parallel blocks, such as QLever's, needs.
 
 use std::fs::File;
 use std::io::{self, BufWriter, Write as _};
@@ -27,9 +31,12 @@ struct Job {
 
 pub struct Writer {
     sender: SyncSender<Vec<Statement>>,
-    cutter: JoinHandle<()>,
+    cutter: Option<JoinHandle<()>>,
     writers: Vec<JoinHandle<io::Result<()>>>,
 }
+
+/// The size of the buffer in front of the stream: big, to make few and large writes into a pipe.
+const STREAM_BUFFER: usize = 8 << 20;
 
 impl Writer {
     /// Starts the threads. A file is closed once its statements are over `max_file_size` bytes. Files are gzipped at
@@ -57,8 +64,24 @@ impl Writer {
 
         Self {
             sender,
-            cutter,
+            cutter: Some(cutter),
             writers,
+        }
+    }
+
+    /// Starts one thread that writes all statements, in the order they are sent, to `out` as a single uncompressed
+    /// Turtle document. Nothing but the Turtle may be written to `out`. A write error stops the thread, which makes
+    /// the next [`send`](Self::send) fail, and [`finish`](Self::finish) returns it.
+    pub fn start_stream<W: io::Write + Send + 'static>(out: W) -> Self {
+        let (sender, batches) = sync_channel::<Vec<Statement>>(8);
+        let writer = thread::Builder::new()
+            .name("stream_writer".into())
+            .spawn(move || write_stream(&batches, BufWriter::with_capacity(STREAM_BUFFER, out)))
+            .unwrap();
+        Self {
+            sender,
+            cutter: None,
+            writers: vec![writer],
         }
     }
 
@@ -72,7 +95,9 @@ impl Writer {
     /// Writes what is left, and returns the first error of any writer.
     pub fn finish(self) -> io::Result<()> {
         drop(self.sender);
-        self.cutter.join().expect("the file cutter panicked");
+        if let Some(cutter) = self.cutter {
+            cutter.join().expect("the file cutter panicked");
+        }
         let mut result = Ok(());
         for writer in self.writers {
             let r = writer.join().expect("a gz writer panicked");
@@ -117,6 +142,29 @@ fn cut_files(batches: &Receiver<Vec<Statement>>, jobs: &SyncSender<Job>, max_fil
     if !current.is_empty() {
         flush(current, last_timestamp);
     }
+}
+
+fn write_stream<W: io::Write>(
+    batches: &Receiver<Vec<Statement>>,
+    mut out: BufWriter<W>,
+) -> io::Result<()> {
+    let mut last_timestamp = 0_i64;
+    let mut started = false;
+    // On an error, the receiver is dropped on return, which fails the senders' next `send`
+    while let Ok(batch) = batches.recv() {
+        if !started {
+            out.write_all(rdf::file_header().as_bytes())?;
+            started = true;
+        }
+        for s in batch {
+            last_timestamp = last_timestamp.max(s.ts);
+            write!(out, "{}:{}\n{}\n", s.elem, s.id, s.val)?;
+        }
+    }
+    if started && let Some(trailer) = rdf::date_modified_trailer(last_timestamp) {
+        out.write_all(trailer.as_bytes())?;
+    }
+    out.flush()
 }
 
 fn write_files(dir: &Path, jobs: &Mutex<Receiver<Job>>, level: u32) -> io::Result<()> {
@@ -226,6 +274,98 @@ mod tests {
         // the third has only an old statement, and the file keeps the latest time of the files before
         let third = read(&dir.path().join("osm-000003.ttl.gz"));
         assert!(third.contains("osmnode:3") && third.ends_with("T00:01:40Z\"^^xsd:dateTime .\n"));
+    }
+
+    /// A writer into memory that the test can read while the writer thread owns the other handle.
+    #[derive(Clone, Default)]
+    struct Shared(Arc<Mutex<Vec<u8>>>);
+
+    impl io::Write for Shared {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn stream_has_the_statements_of_the_files_with_one_prefix_block() {
+        let statements = || {
+            vec![
+                vec![
+                    statement(1, 1_388_534_400_000),
+                    statement(2, 1_388_534_500_000),
+                ],
+                vec![statement(3, 1_000_000)],
+            ]
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let writer = Writer::start(dir.path(), 1 << 20, 1, 3);
+        for batch in statements() {
+            writer.send(batch).unwrap();
+        }
+        writer.finish().unwrap();
+        let file = read(&dir.path().join("osm-000001.ttl.gz"));
+
+        let out = Shared::default();
+        let writer = Writer::start_stream(out.clone());
+        for batch in statements() {
+            writer.send(batch).unwrap();
+        }
+        writer.finish().unwrap();
+        let stream = String::from_utf8(out.0.lock().unwrap().clone()).unwrap();
+
+        // One file holds everything, so the two are the same text; and the stream has no gzip or log text
+        assert_eq!(stream, file);
+        assert_eq!(stream.matches("@prefix").count(), rdf::PREFIXES.len());
+        assert!(stream.starts_with(&rdf::file_header()));
+        assert_eq!(stream.matches("dateModified").count(), 1);
+        assert!(stream.ends_with("T00:01:40Z\"^^xsd:dateTime .\n"));
+        // The statements come in the order sent, each line ending a statement
+        assert!(stream.find("osmnode:1\n").unwrap() < stream.find("osmnode:3\n").unwrap());
+        assert!(stream.lines().all(|l| l.is_empty() || !l.ends_with(',')));
+    }
+
+    #[test]
+    fn stream_with_nothing_is_empty() {
+        let out = Shared::default();
+        Writer::start_stream(out.clone()).finish().unwrap();
+        assert!(out.0.lock().unwrap().is_empty());
+    }
+
+    /// Accepts some bytes and then fails, as a pipe does when its reader has died.
+    struct Broken(usize);
+
+    impl io::Write for Broken {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if self.0 == 0 {
+                return Err(io::ErrorKind::BrokenPipe.into());
+            }
+            let n = buf.len().min(self.0);
+            self.0 -= n;
+            Ok(n)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn stream_write_error_fails_the_senders_and_finish() {
+        let writer = Writer::start_stream(Broken(10));
+        // The buffer is bigger than the data, so the error comes at the flush at the end, or earlier with more data
+        let mut sent = Ok(());
+        for i in 0..100_000 {
+            sent = writer.send(vec![statement(i, 0)]);
+            if sent.is_err() {
+                break;
+            }
+        }
+        let finished = writer.finish();
+        assert!(sent.is_err() || finished.is_err());
+        assert_eq!(finished.unwrap_err().kind(), io::ErrorKind::BrokenPipe);
     }
 
     #[test]

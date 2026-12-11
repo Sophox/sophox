@@ -234,3 +234,49 @@ fn same_as_python_importer() {
     assert_eq!(rust_header, python_header);
     assert_eq!(rust_blocks, python_blocks);
 }
+
+/// `parse ... -` writes only Turtle to stdout, the same as the files hold, and the statistics go to stderr.
+#[test]
+fn stream_to_stdout_matches_the_files() {
+    use std::io::Read as _;
+    use std::process::Command;
+
+    let bin = env!("CARGO_BIN_EXE_osm2rdf");
+    let pbf = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/osm2rdf/dense_sophox.osm.pbf"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let status = Command::new(bin)
+        .args(["parse", "--node-store", "memory", "-m", "1000", pbf])
+        .arg(dir.path())
+        .output()
+        .unwrap();
+    assert!(status.status.success());
+    let mut files = String::new();
+    flate2::read::GzDecoder::new(
+        std::fs::File::open(dir.path().join("osm-000001.ttl.gz")).unwrap(),
+    )
+    .read_to_string(&mut files)
+    .unwrap();
+
+    let out = Command::new(bin)
+        .args(["parse", "--node-store", "memory", pbf, "-"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let stream = String::from_utf8(out.stdout).unwrap();
+    let sorted = |s: &str| {
+        let mut v: Vec<_> = s.split("\n\n").map(str::to_string).collect();
+        v.sort();
+        v
+    };
+    assert_eq!(sorted(&stream), sorted(&files));
+    assert!(!stream.contains("Run statistics"));
+    assert_eq!(stream.matches("@prefix schema:").count(), 1);
+    assert!(
+        String::from_utf8(out.stderr)
+            .unwrap()
+            .contains("Run statistics")
+    );
+}

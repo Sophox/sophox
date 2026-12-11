@@ -84,7 +84,10 @@ impl ConvertArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum Command {
-    /// Parses a PBF file into multiple .ttl.gz (Turtle files)
+    /// Parses a PBF file into multiple .ttl.gz (Turtle files), or, with `-` as the output, into one uncompressed
+    /// Turtle stream on stdout, which a reader such as `qlever-index -f - -F ttl -p true` can consume as it is made.
+    /// In stream mode `--max-file-size`, `--writers` and `--gzip-level` do nothing, and the log and the final
+    /// statistics go to stderr.
     Parse {
         /// Approximate maximum uncompressed file size, in MB, per output file.
         #[arg(short, long, default_value = "100")]
@@ -111,7 +114,8 @@ pub enum Command {
         conversion: ConvertArgs,
         /// OSM input PBF file
         input_file: PathBuf,
-        /// Output directory
+        /// Output directory, or `-` for stdout (a file or FIFO opened as stdout does too). With `-`, the node store
+        /// needs `--node-cache`, as there is no directory to keep its file in.
         #[arg(value_parser = parse_outdir)]
         output_dir: PathBuf,
     },
@@ -122,9 +126,12 @@ pub enum Command {
     Update(update::UpdateArgs),
 }
 
+/// The output that stands for stdout.
+pub const STDOUT: &str = "-";
+
 fn parse_outdir(path_str: &str) -> anyhow::Result<PathBuf> {
     let path = PathBuf::from(path_str);
-    if !path.is_dir() {
+    if path_str != STDOUT && !path.is_dir() {
         bail!("Output directory `{path_str}` does not exist")
     }
     Ok(path)

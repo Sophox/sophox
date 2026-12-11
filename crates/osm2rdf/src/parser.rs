@@ -28,7 +28,7 @@ use crate::str_builder::StringBuf;
 use crate::utils::{Element, ElementInfo, Stats};
 use crate::way_data::{NodeBatch, WayData};
 use crate::writer::Writer;
-use crate::{Args, Command, NodeStoreKind, geom};
+use crate::{Args, Command, NodeStoreKind, STDOUT, geom};
 
 /// One object, as the text of its statements.
 #[derive(Debug)]
@@ -375,12 +375,17 @@ pub fn parse(args: Args) -> anyhow::Result<Stats> {
         reader = reader.with_pool(std::sync::Arc::new(pool));
     }
 
-    let writer = Writer::start(
-        &output_dir,
-        max_file_size * 1024 * 1024,
-        writers.max(1),
-        gzip_level,
-    );
+    let to_stdout = output_dir.as_os_str() == STDOUT;
+    let writer = if to_stdout {
+        Writer::start_stream(stdout_stream()?)
+    } else {
+        Writer::start(
+            &output_dir,
+            max_file_size * 1024 * 1024,
+            writers.max(1),
+            gzip_level,
+        )
+    };
     let sink = |batch| writer.send(batch);
 
     let result = if !opts.needs_nodes() {
@@ -392,7 +397,15 @@ pub fn parse(args: Args) -> anyhow::Result<Stats> {
                 convert(&reader, &mut MemoryStore::new(), opts, &sink)
             }
             NodeStoreKind::Paged | NodeStoreKind::Dense => {
-                let path = node_cache.unwrap_or_else(|| output_dir.join("osm2rdf-nodes.cache"));
+                let path = match node_cache {
+                    Some(path) => path,
+                    None if to_stdout => {
+                        anyhow::bail!(
+                            "With the output `-` there is no directory: give --node-cache"
+                        )
+                    }
+                    None => output_dir.join("osm2rdf-nodes.cache"),
+                };
                 info!("Keeping node locations in {}", path.display());
                 if node_store == NodeStoreKind::Paged {
                     convert(&reader, &mut PagedStore::open(&path)?, opts, &sink)
@@ -405,6 +418,21 @@ pub fn parse(args: Args) -> anyhow::Result<Stats> {
     // Wait for the files even if the conversion failed, so that none is left half written
     let written = writer.finish();
     let stats = result?;
-    written?;
+    written.context("writing the output")?;
     Ok(stats)
+}
+
+/// A handle on the process's stdout without the line buffering of `std::io::Stdout`, which the big writes of the
+/// stream do not need. Nothing else may write to stdout while it is in use.
+fn stdout_stream() -> anyhow::Result<impl io::Write + Send + 'static> {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsFd as _;
+        let fd = io::stdout().as_fd().try_clone_to_owned()?;
+        Ok(std::fs::File::from(fd))
+    }
+    #[cfg(not(unix))]
+    {
+        Ok(io::stdout())
+    }
 }
