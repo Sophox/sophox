@@ -274,6 +274,65 @@ elif [[ -e "$WORK/stream-bad/sophox.BUILD-FAILED" && ! -e "$WORK/stream-bad/soph
 else
   echo "FAIL stream: a failing parse left an index or no marker"; FAILED=1
 fi
-if [[ -n "$(docker ps -aq --filter 'name=^sophox-index-')" ]]; then echo "FAIL stream: containers left behind"; FAILED=1; fi
+labelled() { docker ps -aq --filter "label=sophox-index-dir=$1"; } # dir: the containers of a build into it
+no_containers() { # name, dir
+  if [[ -n "$(labelled "$2")" ]]; then echo "FAIL stream: $1: containers left behind"; FAILED=1; docker rm -f $(labelled "$2") >/dev/null; fi
+}
+no_containers "a failing parse" "$WORK/stream-bad"
+
+# One side fails before its container exists (an image that is not there, and not pulled): the other, which waits for it
+# at the FIFO, must be stopped, though the first removal of it may come before it exists
+early_failure() { # name, dir, the QLever image ("" for the pinned), the osm2rdf image
+  local dir="$WORK/$2" rc=0
+  mkdir -p "$dir"
+  env QLEVER_IMAGE_OVERRIDE="$3" OSM2RDF_IMAGE="$4" DOCKER_RUN_OPTS="--pull never" QUIET=1 STXXL_MEMORY=1G PARSER_BUFFER_SIZE=10M \
+    timeout 120 "$ROOT/scripts/build-index.sh" --from-pbf "$PBF" --node-store memory "$dir" >/dev/null 2>&1 || rc=$?
+  if ((rc == 0 || rc == 124)); then
+    echo "FAIL stream: $1: exit status $rc"; FAILED=1
+  elif [[ -s "$dir/sophox.BUILD-FAILED" && ! -e "$dir/sophox.index.pso" ]]; then
+    echo "ok   stream: $1 fails the build (exit status $rc) and leaves no index"
+  else
+    echo "FAIL stream: $1: no failure marker"; FAILED=1
+  fi
+  no_containers "$1" "$dir"
+}
+early_failure "a QLever image that does not exist" stream-no-qlever sophox-e2e-no-such-image:none sophox/osm2rdf:e2e
+early_failure "an osm2rdf image that does not exist" stream-no-parse "" sophox-e2e-no-such-image:none
+
+# A killed script (SIGKILL) runs no trap: the failure marker is there from the start, the labelled containers may still
+# run (here: an osm2rdf that only waits), and a new build into the directory refuses until they are removed
+cat >"$WORK/osm2rdf-image/slow" <<'SCRIPT'
+#!/bin/sh
+sleep 600
+SCRIPT
+docker build -q -t sophox/osm2rdf:e2e-slow -f - "$WORK/osm2rdf-image" >/dev/null <<'DOCKERFILE'
+FROM sophox/osm2rdf:e2e
+COPY slow /usr/local/bin/osm2rdf
+RUN chmod +x /usr/local/bin/osm2rdf
+DOCKERFILE
+KILLED="$WORK/stream-killed"
+mkdir -p "$KILLED"
+QUIET=1 STXXL_MEMORY=1G PARSER_BUFFER_SIZE=10M OSM2RDF_IMAGE=sophox/osm2rdf:e2e-slow \
+  "$ROOT/scripts/build-index.sh" --from-pbf "$PBF" --node-store memory "$KILLED" >/dev/null 2>&1 &
+BUILD_PID=$!
+for _ in $(seq 120); do
+  [[ "$(labelled "$KILLED" | wc -l)" -ge 2 ]] && break
+  sleep 0.5
+done
+kill -9 "$BUILD_PID"
+wait "$BUILD_PID" 2>/dev/null || true
+if [[ "$(labelled "$KILLED" | wc -l)" -eq 2 ]] && grep -q 'in progress or interrupted' "$KILLED/sophox.BUILD-FAILED"; then
+  echo "ok   stream: a killed script leaves the marker, and its containers"
+else
+  echo "FAIL stream: a killed script left $(labelled "$KILLED" | wc -l) containers, marker: $(cat "$KILLED/sophox.BUILD-FAILED" 2>&1)"; FAILED=1
+fi
+if QUIET=1 OSM2RDF_IMAGE=sophox/osm2rdf:e2e "$ROOT/scripts/build-index.sh" --from-pbf "$PBF" --node-store memory "$KILLED" >"$WORK/refused.log" 2>&1; then
+  echo "FAIL stream: a build ran into a directory that has containers"; FAILED=1
+elif grep -q 'Containers of a build' "$WORK/refused.log" && grep -q 'in progress or interrupted' "$KILLED/sophox.BUILD-FAILED"; then
+  echo "ok   stream: a new build refuses while the containers exist, and keeps the marker"
+else
+  echo "FAIL stream: the new build did not refuse as it should:"; cat "$WORK/refused.log"; FAILED=1
+fi
+docker rm -f $(labelled "$KILLED") >/dev/null 2>&1 || true
 
 exit $FAILED
