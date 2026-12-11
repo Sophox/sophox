@@ -32,6 +32,15 @@ trap cleanup EXIT
 
 echo "== Building"
 cargo build --release --locked --bins --manifest-path "$ROOT/Cargo.toml"
+# The image of `osm2rdf parse` for the streaming build, with the binary just built
+mkdir -p "$WORK/osm2rdf-image"
+cp "$TARGET/release/osm2rdf" "$WORK/osm2rdf-image/"
+docker build -q -t sophox/osm2rdf:e2e -f - "$WORK/osm2rdf-image" >/dev/null <<'DOCKERFILE'
+FROM debian:trixie-slim
+RUN useradd --system --uid 1000 --create-home sophox
+COPY osm2rdf /usr/local/bin/
+ENTRYPOINT ["osm2rdf"]
+DOCKERFILE
 # The image of the binary just built, so docker/rust.Dockerfile does not build it again
 mkdir -p "$WORK/proxy"
 cp "$TARGET/release/sparql-proxy" "$WORK/proxy/"
@@ -223,5 +232,48 @@ scenario() { # name, --max-diffs
 scenario basic 60
 scenario special 60
 scenario sequence 1
+
+echo "== Streaming build"
+# `build-index.sh --from-pbf` indexes `osm2rdf parse PBF -`, the Turtle of one stream. It must give the triples of the same
+# PBF indexed from files, the same date-modified marker included, and a failing parse must leave no index.
+mkdir -p "$WORK/stream-files-ttl" "$WORK/stream-files" "$WORK/stream-index"
+"$OSM2RDF" parse --node-store memory "$PBF" "$WORK/stream-files-ttl"
+build_index stream-files "$WORK/stream-files-ttl"
+QUIET=1 STXXL_MEMORY=1G PARSER_BUFFER_SIZE=10M TRIPLES_PER_BATCH=100000 OSM2RDF_IMAGE=sophox/osm2rdf:e2e \
+  "$ROOT/scripts/build-index.sh" --from-pbf "$PBF" --node-store memory "$WORK/stream-index"
+start_qlever stream-files "$((PORT + 1))"
+start_qlever stream-index "$((PORT + 2))"
+wait_for "$OLD_URL"
+wait_for "$NEW_URL"
+triples "$OLD_URL" >"$WORK/files.nt"
+triples "$NEW_URL" >"$WORK/stream.nt"
+if [[ -s "$WORK/files.nt" ]] && diff -u "$WORK/files.nt" "$WORK/stream.nt"; then
+  echo "ok   stream: the streamed index has the triples of the files' ($(wc -l <"$WORK/files.nt") triples)"
+else
+  echo "FAIL stream: the streamed index differs from the files'"; FAILED=1
+fi
+modified() { # url: the time of the latest change, straight from QLever, which has no prefixes of its own
+  curl -sf -H 'Accept: text/tab-separated-values' \
+    --data-urlencode 'query=SELECT ?v WHERE { <https://www.openstreetmap.org> <http://schema.org/dateModified> ?v }' "$1"
+}
+if [[ "$(modified "$OLD_URL")" == "$(modified "$NEW_URL")" && "$(modified "$NEW_URL")" == *2022-12-31T23:59:59* ]]; then
+  echo "ok   stream: the date-modified marker is the same"
+else
+  echo "FAIL stream: the date-modified marker differs"; FAILED=1
+fi
+docker rm -f "$NET-stream-files" "$NET-stream-index" >/dev/null
+
+# A parse that fails (an input that is not a PBF) must fail the build and leave no index
+mkdir -p "$WORK/stream-bad"
+echo "not a pbf" >"$WORK/bad.osm.pbf"
+if QUIET=1 STXXL_MEMORY=1G PARSER_BUFFER_SIZE=10M OSM2RDF_IMAGE=sophox/osm2rdf:e2e \
+  "$ROOT/scripts/build-index.sh" --from-pbf "$WORK/bad.osm.pbf" --node-store memory "$WORK/stream-bad" >/dev/null 2>&1; then
+  echo "FAIL stream: a failing parse did not fail the build"; FAILED=1
+elif [[ -e "$WORK/stream-bad/sophox.BUILD-FAILED" && ! -e "$WORK/stream-bad/sophox.index.pso" ]]; then
+  echo "ok   stream: a failing parse fails the build and leaves no index"
+else
+  echo "FAIL stream: a failing parse left an index or no marker"; FAILED=1
+fi
+if [[ -n "$(docker ps -aq --filter 'name=^sophox-index-')" ]]; then echo "FAIL stream: containers left behind"; FAILED=1; fi
 
 exit $FAILED
