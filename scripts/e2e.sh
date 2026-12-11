@@ -215,7 +215,7 @@ scenario() { # name, --max-diffs
   local marker
   marker="$(curl -sf -H 'Accept: text/tab-separated-values' \
     --data-urlencode "query=SELECT ?m WHERE { <https://www.openstreetmap.org> $MARKER_IRI ?m }" "$OLD_URL" | tail -n +2)"
-  if [[ "$marker" =~ ^\"-?[0-9]+:[0-9]+\"$ ]]; then echo "ok   $1: the marker is $marker"; else echo "FAIL $1: marker '$marker'"; FAILED=1; fi
+  if [[ "$marker" =~ ^\"-?[0-9]+:[0-9]+:[0-9]+\"$ ]]; then echo "ok   $1: the marker is $marker"; else echo "FAIL $1: marker '$marker'"; FAILED=1; fi
 
   docker rm -f "$NET-$1-old" "$NET-$1-new" >/dev/null
 }
