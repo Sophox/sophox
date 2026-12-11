@@ -4,7 +4,7 @@ members = ["crates/*"]
 
 [workspace.dependencies]
 osmflow = { version = "0.16", default-features = false }
-osmflow-state = { version = "0.1", features = ["signals", "http"] }
+osmflow-state = { version = "0.2", features = ["signals", "http"] }
 
 [workspace.package]
 edition = "2024"
