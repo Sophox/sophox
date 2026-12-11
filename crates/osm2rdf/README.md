@@ -14,6 +14,10 @@ A tool to convert OpenStreetMap database dump into RDF TTL files for injesting i
 # A planet: node locations go to a file of about 5 bytes per node (the default), kept next to the output
 osm2rdf parse planet.osm.pbf ttl/ --node-cache /fast-disk/osm2rdf-nodes.cache
 
+# One uncompressed Turtle stream to stdout, for `qlever-index -f - -F ttl -p true` to read as it is made
+# (needs --node-cache; the log and the statistics go to stderr)
+osm2rdf parse planet.osm.pbf - --node-cache /fast-disk/osm2rdf-nodes.cache > ttl.fifo
+
 # A small extract: node locations stay in memory
 osm2rdf parse --node-store memory city.osm.pbf ttl/
 ```

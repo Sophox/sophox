@@ -27,7 +27,7 @@ mkdir -p $SOPHOX_DATA/{planet,ttl,cache,index,state}
 
 Disk, worst case: PBF 96 GB + node cache 55 GB + TTL about 200 GB + updater state about 100 GB + index 1.5 TB + temporary files of the index build 1.5 TB = about 3.4 of the 3.5 TB. That is too tight, so free space before the index build: delete the node cache right after `parse` (step 3), and the PBF once `init-state` has read it (step 4). That leaves about 3.2 TB at the peak. (I could not verify that `qlever-index` can put its temporary files on another volume; they are named after the index and written next to it, so plan for one volume.) After the import, delete the TTL as well (step 7). The weekly rebuild needs free space for a second index; `scripts/rebuild-index.sh` refuses to start with less than 1.25 times the index free.
 
-`zcat` decompresses each file on one core, serially, in front of QLever's parallel parser. Expect up to about 1 h extra for the index build compared to the estimate.
+`zcat` decompresses each file on one core, serially, in front of QLever's parallel parser. Expect up to about 1 h extra for the index build compared to the estimate. The streaming mode of step 5b avoids that and the gzip work of `parse`.
 
 ## 1. Build the tools
 
@@ -136,6 +136,37 @@ When it ends with `Index build completed`, check:
 ls -la $SOPHOX_DATA/index | head -40       # sophox.index.pso etc., sophox.vocabulary.*
 grep -E 'ERROR|WARN' $SOPHOX_DATA/index/sophox.index-log.txt | head
 ```
+
+### 5b. Faster: stream `parse` into the index, with no Turtle files
+
+Steps 3 and 5 can run as one: `osm2rdf parse PBF -` writes one uncompressed Turtle stream to stdout, and `qlever-index` reads it as it is made. The conversion and QLever's input parsing (about 1.6 h on the planet) overlap, nothing is gzipped or gunzipped, and no Turtle is kept on disk (no 2 TB, or 170-210 GB gzipped). Expected saving: about 1-1.5 h of a full rebuild. Do steps 1, 2 and 4 as above, then, instead of steps 3 and 5:
+
+```bash
+cd $REPO
+# the parse flags are those of step 3 (leave out --max-file-size, --writers and --gzip-level, which only files use)
+NODE_CACHE_DIR=$SOPHOX_DATA/cache \
+scripts/build-index.sh --from-pbf $SOPHOX_DATA/planet/planet-latest.osm.pbf --skip-geometry --add-rel-loc $SOPHOX_DATA/index
+```
+
+- **Interface.** The output of `parse` is `-` (stdout), as in `osm2rdf parse planet.osm.pbf -`; `scripts/build-index.sh --from-pbf PBF [PARSE_FLAGS...] INDEX_DIR` runs it. `--node-store paged` or `dense` need `--node-cache` with `-` (there is no output directory for the file); the script sets it, in `NODE_CACHE_DIR` (default: a directory in `INDEX_DIR`), and deletes the file at the end. The image of `parse` is `OSM2RDF_IMAGE` (default `sophox/osm2rdf:local`, built in step 1), QLever's the one in `docker/qlever.env`, and the `qlever-index` flags are those of step 5.
+- **Use the same conversion flags in `osm2rdf update`.** The index is made with `--skip-geometry`, `--add-rel-loc` and so on, as given here, and `update` must be given the same, as with files.
+- **Extra `docker run` options** for both containers (labels, limits): `DOCKER_RUN_OPTS="--label job=index --cpus 20 --memory 100g"`. The other settings of step 5 (`STXXL_MEMORY`, ...) are the same.
+- **How the two are joined.** A FIFO in a temporary directory that both containers mount, not `docker run -i` and a shell pipe: the data would then go through the docker clients, and in a test on Massachusetts (3.4 GB of Turtle), `parse` writing to its stdout through `docker run` into a file took about 3 minutes, against 18 s writing a file in a mounted directory. `parse` writes at about the speed of the reader, so the FIFO's 64 KB bounds its memory. There is one FIFO and so one input, so QLever opening its inputs in order cannot block; if one side dies before it opens the FIFO, the script stops the other.
+- **Memory and CPU.** `parse` is as for files, without the gzip threads: the 4 `--writers` are one thread that writes in order, with an 8 MB buffer and up to 8 queued batches of statements. It can keep several cores free for QLever's parser, which has the whole machine's CPUs while `parse` converts; the two compete for them, so on a busy machine `--workers` can be lowered. QLever's memory is as in step 5.
+- **Failures.** The script waits for both and prints both exit statuses. If `parse` fails (a bad file, no disk for the node cache, the kernel kills it), QLever would see only the end of its input and finish an index of the partial data: the script stops QLever at once, deletes the `sophox.*` files from `INDEX_DIR` (keeping the logs `sophox.index-log.txt` and `sophox.parse-log.txt`), writes `INDEX_DIR/sophox.BUILD-FAILED` with the reason, and exits non-zero. If QLever fails, `parse` gets a write error (`EPIPE`) and fails; the script stops it and reports both. On Ctrl-C or `kill` it removes both containers, the FIFO and the node cache and marks the build failed. A run is good only if the script prints `Index build completed from the stream` and exits 0.
+- **The Turtle.** The stream is the statements of the files, in a different order, with the `@prefix` block once at the start and `osmroot: schema:dateModified` (the latest modification time) once at the end, so `osm2rdf update` finds the same marker. Each statement still ends a line with ` .`, so QLever's parallel parser (`-p true`) works on it. Only the Turtle goes to stdout; the log and the final `Run statistics` go to stderr.
+- **Trade-off.** No Turtle stays. To index again with other `qlever-index` settings or a new QLever, `parse` runs again (about 1-1.4 h); with files it is only step 5. A weekly `rebuild-index` of the running index (step 8) does not need the Turtle in either case.
+
+Measured on Massachusetts (311 MB PBF, 16 CPUs, 62 GB; `STXXL_MEMORY=8G`; 48.4 M triples without geometries, 56.8 M with, the same in both modes):
+
+| | files: parse + index | stream | QLever's input phase, files / stream |
+|---|---|---|---|
+| `--skip-geometry --add-rel-loc` | 11.4 s + 51.6 s = 62.9 s | 60.2 s | 25.5 s (2 files) / 30.4 s |
+| with geometries | 18.6 s + 85.7 s = 104.4 s | 87.3 s | 37.1 s (4 files) / 39.3 s |
+
+The stream's input phase includes the wait for `parse` (about 11-18 s of conversion, which in file mode is before the index build), so the stream wins the most where the conversion is slow next to the index build. At this size the gain is 3-17 s; the planet's 1-1.5 h is an estimate from the 1.6 h input phase, not a measurement.
+
+**Does QLever parse one stream as fast as several files?** Yes. From the page cache, with the same flags, on the same 56.8 M triples: one 3.4 GB `-f single.ttl -F ttl -p true` parsed at 1.4 M triples/s (input phase 41.8 s), against 1.0 M/s (55.9 s) for five uncompressed files of 0.9 GB. Several files are not parsed in parallel with each other (QLever reads its inputs one after the other), and each file's end leaves its parser threads idle for a while. So no multiple FIFOs fed round-robin: they would gain nothing and would risk a deadlock, as a FIFO that waits to be opened blocks its writer.
 
 ## 6. Start the stack
 
