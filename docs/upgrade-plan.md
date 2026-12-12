@@ -177,6 +177,31 @@ Start a fresh branch from upstream [wikidata-query-gui](https://github.com/wikim
 
 A test script runs every `Template:Sophox` example from the OSM wiki against the small-region server and lists failures. The examples are then fixed on the wiki.
 
+## OSM wiki pages to update at the cut-over
+
+The user documentation is on the OSM wiki, not in this repo. Checked 2026-12-11:
+
+- [Sophox/Example queries/Raw](https://wiki.openstreetmap.org/wiki/Sophox/Example_queries/Raw) holds the 133 examples of the GUI's Examples panel, in `{{SPARQL}}` templates (not `Template:Sophox`), so the test script must read both.
+  - 36 use Blazegraph-only syntax outside a Wikidata `SERVICE` block: `SERVICE wikibase:label` (10), `wikibase:around` (4), `wikibase:box` (2), and `hint:` or `bd:` parameters.
+  - 16 use the wiki's own items (`osmd:`, `osmdt:`, `osmm:count_*`), which depend on the open `osmd:` decision.
+  - 1 uses MapRegions.
+- [Sophox](https://wiki.openstreetmap.org/wiki/Sophox):
+  - **Infobox:** the code is Rust and JavaScript, no longer Python.
+  - **Important Changes:** announce QLever, and link the Blazegraph-to-QLever rewrites (the table above).
+  - **Current Challenges:** the three linked queries use `SERVICE wikibase:label`, and Wikidata paths (`wdt:P31/wdt:P279*`) with no Wikidata `SERVICE` block. That has been broken since Wikidata left Sophox.
+  - **Using from JOSM:** JOSM's `{{boxParams}}` writes `wikibase:box` parameters, and the second example uses `wikibase:around`; both are gone. The `geof:distance({{center}}, ?loc)` example still works.
+  - **How OSM data is stored:**
+    - Drop the pageviews from the note on what the one table holds.
+    - Add `geo:hasGeometry`/`geo:asWKT` once the index has geometries.
+    - Timestamps are written with `Z`, not `+00:00`.
+  - **Other Data Sources:**
+    - Remove *Wikipedia Page View Counters*.
+    - *OSM Metadata* and *Key Usage Statistics* follow the `osmd:` decision.
+  - **External Data Sources:** remove *Overpass Integration* and its *Parameters*. `SERVICE wikibase:tabular` lived in the `wikidata-query-rdf` fork, and its example also needs `hint:Query hint:optimizer`.
+  - **Generating Polygon Files:** follows the MapRegions decision.
+  - **Current limitations:** "OSM geometries are not imported" is no longer true once the index has them.
+- [Sophox Editor](https://wiki.openstreetmap.org/wiki/Sophox_Editor): remove voting (`"vote"` in the task JSON, "vote on changes before saving"), since votes are dropped. Blazegraph held no vote triples on 2026-12-11; its journal dates from 2024-01-10.
+
 ## Testing: a small region, locally and in CI
 
 - **Fixture:** commit a Geofabrik extract of a small region, Monaco (about 0.6 MB), plus the next few daily diffs for it.
