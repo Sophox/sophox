@@ -2,7 +2,7 @@
 
 Status: 2026-12-11. Work happens on branch `qlever` of this repo, which merges into `main` at the switch through the draft PR [#42](https://github.com/Sophox/sophox/pull/42). Every change goes into `qlever` as its own PR, after `just test` passes locally and in CI.
 
-At the switch, sophox.org moves to the test stack that already runs beside Blazegraph on the server: its index is built from a planet file and kept current by the updater, and the weekly rebuild takes over from there. There is no migration of the Blazegraph journal. Blazegraph is stopped at the switch, and its journal (864 GB) is deleted about three days later, once QLever has run cleanly.
+At the switch, the server is reinstalled from scratch with the latest Linux and rebuilt from this repo on GitHub alone, as `docs/planet-import.md` says: a fresh planet import, then the updater and the weekly rebuild. Blazegraph, its journal and the rest of the old stack go with the reinstall; nothing is migrated.
 
 ## Decisions
 

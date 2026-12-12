@@ -10,6 +10,18 @@ export REPO=/opt/sophox                           # this repo
 mkdir -p $SOPHOX_DATA/{planet,ttl,cache,index,state}
 ```
 
+Before that, on a freshly installed server (Ubuntu or Debian), as the one non-root user that runs everything below and is in the `docker` group:
+
+```bash
+# Docker Engine with the Compose plugin, from Docker's apt repository: https://docs.docker.com/engine/install/
+sudo apt-mark hold docker-ce docker-ce-cli containerd.io docker-compose-plugin   # upgrade Docker on purpose only
+sudo mkdir -p $REPO $SOPHOX_DATA && sudo chown "$(id -u):$(id -g)" $REPO $SOPHOX_DATA
+git clone https://github.com/Sophox/sophox.git $REPO
+sudo ufw allow OpenSSH && sudo ufw allow 80,443/tcp && sudo ufw enable   # the stack publishes only Traefik's 80 and 443
+```
+
+Docker publishes ports past `ufw`, so the stack must publish nothing but Traefik, as `docker/compose.yml` does. Mount `/proc` with `hidepid=2` as [Access token](#access-token) says. Everything the server runs is built from this repo and its `wikidata-query-gui` submodule; nothing else needs to be copied to it except `docker/.env`, which is made in step 1 and holds the only secret, the QLever access token.
+
 ## 0. Estimates
 
 | What | Size / time | Basis |
@@ -27,13 +39,15 @@ mkdir -p $SOPHOX_DATA/{planet,ttl,cache,index,state}
 
 Disk, worst case: PBF 96 GB + node cache 55 GB + TTL about 200 GB + updater state about 100 GB + index 1.5 TB + temporary files of the index build 1.5 TB = about 3.4 of the 3.5 TB. That is too tight, so free space before the index build: delete the node cache right after `parse` (step 3), and the PBF once `init-state` has read it (step 4). That leaves about 3.2 TB at the peak. (I could not verify that `qlever-index` can put its temporary files on another volume; they are named after the index and written next to it, so plan for one volume.) After the import, delete the TTL as well (step 7). The weekly rebuild needs free space for a second index; `scripts/rebuild-index.sh` refuses to start with less than 1.25 times the index free.
 
+Measured on this server on 2026-12-11, planet of 2026-12-07, without geometries (`--skip-geometry --add-rel-loc`): `parse` 45 min with 12 workers, 15.0 B triples in 98 files of 44 GB; `init-state` 35 min (20 min with the faster import of nyurik/osmflow#86, once released), a 186 GB state; index build 2 h 13 min with a peak of 54 GiB of memory, index 241 GB.
+
 `zcat` decompresses each file on one core, serially, in front of QLever's parallel parser. Expect up to about 1 h extra for the index build compared to the estimate. The streaming mode of step 5b avoids that and the gzip work of `parse`.
 
 ## 1. Build the tools
 
 ```bash
 cd $REPO
-git submodule update --init                       # wikidata-query-gui, which the gui image is built from
+git submodule update --init wikidata-query-gui    # the GUI, which the gui image is built from
 docker build -f docker/rust.Dockerfile --target osm2rdf -t sophox/osm2rdf:local .
 docker pull "$(sed -n 's/^QLEVER_IMAGE=//p' docker/qlever.env)"
 ```
