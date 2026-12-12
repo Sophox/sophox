@@ -85,7 +85,9 @@ services:
     # in `docker inspect` and, through /proc/<pid>/cmdline, to every user on the host. Mount /proc with hidepid=2 on
     # the host (/etc/fstab: `proc /proc proc defaults,hidepid=2 0 0`, then `mount -o remount /proc`), and keep docker
     # group membership to admins (it is root-equivalent anyway). The updater and rebuild script read the token from the
-    # environment and never put it in a command line.
+    # environment and never put it in a command line. qlever-server also writes it to its log when it starts ("Access
+    # token for restricted API calls is ..."), so `docker logs qlever` shows it: filter that line out of any log you
+    # copy or share.
     image: ${QLEVER_IMAGE:?pass --env-file docker/qlever.env} # pinned by digest in docker/qlever.env
     restart: unless-stopped
     init: true
