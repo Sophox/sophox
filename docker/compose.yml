@@ -178,6 +178,8 @@ services:
     <<: *hardening
     read_only: true
     user: "${SOPHOX_UID:-1000}:${SOPHOX_GID:-1000}"
+    # No conversion flags: the defaults (full geometries, --add-rel-loc) must be the ones the index was built with, as
+    # in docs/planet-import.md step 5b. An index built with --skip-geometry needs it here too.
     command:
       - update
       - --state-dir
