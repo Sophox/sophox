@@ -105,10 +105,12 @@ impl Update {
             ));
         }
         if !self.geometry_replaced.is_empty() {
+            // The same lookup by subject as above, then a filter. Two VALUES clauses against `?s ?p ?o` made the pinned
+            // QLever scan the whole planet index (a 12.4 GB allocation for 1,960 moved ways and relations).
             operations.push(format!(
-                "DELETE {{ ?s ?p ?o }} WHERE {{ VALUES ?s {{ {} }} VALUES ?p {{ {} }} ?s ?p ?o }}",
+                "DELETE {{ ?s ?p ?o }} WHERE {{ VALUES ?s {{ {} }} ?s ?p ?o FILTER(?p IN ({})) }}",
                 self.geometry_replaced.join(" "),
-                GEOMETRY_PREDICATES.join(" ")
+                GEOMETRY_PREDICATES.join(", ")
             ));
         }
         if !self.insert.is_empty() {
@@ -374,7 +376,7 @@ mod tests {
             "DELETE { ?s ?p ?o } WHERE { VALUES ?s { <https://www.openstreetmap.org/geom/way/2> \
              <https://www.openstreetmap.org/geom/relation/3> } ?s ?p ?o } ;\n\
              DELETE { ?s ?p ?o } WHERE { VALUES ?s { osmway:2 osmrel:3 } \
-             VALUES ?p { osmm:loc osmm:loc:error geo:hasGeometry } ?s ?p ?o } ;\n\
+             ?s ?p ?o FILTER(?p IN (osmm:loc, osmm:loc:error, geo:hasGeometry)) } ;\n\
              INSERT DATA {\nosmway:2\nosmm:loc \"Point(1.0 2.0)\"^^geo:wktLiteral.\n}"
         );
     }
