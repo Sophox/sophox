@@ -265,30 +265,31 @@ pub fn date_modified_query() -> String {
     query
 }
 
-/// The time from the tab-separated result of [`date_modified_query`]: none if there is no row, an error with what was
-/// found if the result is not the header `?d` and at most one time, to the second and in UTC, with or without the `Z`:
-/// `"<time>"^^<xsd:dateTime>`, or the time alone, which is how QLever writes a dateTime in this format.
+/// The time from the tab-separated result of [`date_modified_query`]: none if there is no row, the latest if there are
+/// several, and an error with what was found if the result is not the header `?d` and times, to the second and in UTC,
+/// with or without the `Z`: `"<time>"^^<xsd:dateTime>`, or the time alone, which is how QLever writes a dateTime in this
+/// format.
+///
+/// An index built from several Turtle files has several times: each file ends with the latest time seen so far, so the
+/// last one written has the latest of all. A batch replaces them all with one.
 pub fn parse_date_modified(result: &str) -> Result<Option<Timestamp>, String> {
     let malformed = || format!("the time of the latest change is not a dateTime: {result:?}");
     let mut rows = result.lines();
     if rows.next() != Some("?d") {
         return Err(malformed());
     }
-    let mut rows = rows.filter(|row| !row.is_empty());
-    let Some(row) = rows.next() else {
-        return Ok(None);
-    };
-    if rows.next().is_some() {
-        return Err(malformed());
+    let mut latest = None;
+    for row in rows.filter(|row| !row.is_empty()) {
+        let time = match row.strip_prefix('"') {
+            Some(quoted) => quoted.split_once('"').ok_or_else(malformed)?.0,
+            None => row.trim(),
+        };
+        let time: Timestamp = format!("{}Z", time.trim_end_matches('Z'))
+            .parse()
+            .map_err(|_| malformed())?;
+        latest = latest.max(Some(time));
     }
-    let time = match row.strip_prefix('"') {
-        Some(quoted) => quoted.split_once('"').ok_or_else(malformed)?.0,
-        None => row.trim(),
-    };
-    format!("{}Z", time.trim_end_matches('Z'))
-        .parse()
-        .map(Some)
-        .map_err(|_| malformed())
+    Ok(latest)
 }
 
 /// What a batch is as the marker and the in-flight file write it: `<state id>:<revision>:<sequence>`.
@@ -447,8 +448,19 @@ mod tests {
                 Ok(Some(time))
             );
         }
+        // An index built from several files: the latest wins, whatever the order
+        let later = Timestamp::from_secs(1_388_534_400 + 26);
+        assert_eq!(
+            parse_date_modified("?d\n2014-01-01T00:00:26Z\n2014-01-01T00:00:00Z\n"),
+            Ok(Some(later))
+        );
+        assert_eq!(
+            parse_date_modified("?d\n2014-01-01T00:00:00Z\n2014-01-01T00:00:26Z\n"),
+            Ok(Some(later))
+        );
         for bad in [
             "?d\n\"soon\"\n",
+            "?d\n2014-01-01T00:00:00Z\nsoon\n",
             "?d\n2014\n",
             "?x\n\"2014-01-01T00:00:00\"\n",
         ] {
