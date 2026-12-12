@@ -1,0 +1,51 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<!-- The diff between old.osm and new.osm, as the replication server's `002.osc.gz` has it. Deleted objects give no more than their
+     identity, version and metadata. -->
+<osmChange version="0.6" generator="testdata">
+  <create>
+    <node id="13" version="1" timestamp="2021-03-04T05:06:07Z" uid="2" user="bob" changeset="201" lat="48.83" lon="2.23">
+        <tag k="shop" v="florist"/>
+    </node>
+    <node id="26" version="1" timestamp="2021-03-04T05:06:07Z" uid="2" user="bob" changeset="201" lat="48.83" lon="2.35"/>
+    <node id="27" version="1" timestamp="2021-03-04T05:06:07Z" uid="2" user="bob" changeset="201" lat="48.87" lon="2.35"/>
+    <way id="103" version="1" timestamp="2021-03-04T05:06:07Z" uid="2" user="bob" changeset="201">
+        <tag k="highway" v="footway"/>
+        <nd ref="13"/>
+        <nd ref="26"/>
+        <nd ref="27"/>
+    </way>
+    <relation id="204" version="1" timestamp="2021-03-04T05:06:07Z" uid="2" user="bob" changeset="201">
+        <tag k="type" v="route"/>
+        <tag k="route" v="foot"/>
+        <member type="way" ref="103" role=""/>
+        <member type="node" ref="13" role="stop"/>
+        <member type="way" ref="100" role=""/>
+    </relation>
+  </create>
+  <modify>
+    <node id="8" version="2" timestamp="2021-01-15T10:00:00Z" uid="2" user="bob" changeset="200" lat="48.87" lon="2.28"/>
+    <node id="10" version="2" timestamp="2021-01-15T10:00:00Z" uid="2" user="bob" changeset="200" lat="48.85" lon="2.3">
+        <tag k="amenity" v="restaurant"/>
+    </node>
+    <node id="11" version="2" timestamp="2021-01-15T10:00:00Z" uid="2" user="bob" changeset="200" lat="48.82" lon="2.26">
+        <tag k="shop" v="bakery"/>
+    </node>
+    <way id="102" version="2" timestamp="2021-01-15T10:00:00Z" uid="2" user="bob" changeset="200">
+        <tag k="highway" v="tertiary"/>
+        <nd ref="20"/>
+        <nd ref="21"/>
+        <nd ref="22"/>
+    </way>
+    <relation id="203" version="2" timestamp="2021-01-15T10:00:00Z" uid="2" user="bob" changeset="200">
+        <tag k="type" v="site"/>
+        <member type="node" ref="10" role=""/>
+    </relation>
+  </modify>
+  <delete>
+    <relation id="205" version="2" timestamp="2021-03-04T05:06:07Z" uid="2" user="bob" changeset="201"/>
+    <way id="104" version="2" timestamp="2021-03-04T05:06:07Z" uid="2" user="bob" changeset="201"/>
+    <node id="12" version="2" timestamp="2021-03-04T05:06:07Z" uid="2" user="bob" changeset="201"/>
+    <node id="24" version="2" timestamp="2021-03-04T05:06:07Z" uid="2" user="bob" changeset="201"/>
+    <node id="25" version="2" timestamp="2021-03-04T05:06:07Z" uid="2" user="bob" changeset="201"/>
+  </delete>
+</osmChange>

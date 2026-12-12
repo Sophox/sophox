@@ -1,0 +1,25 @@
+---
+source: tests/parser.rs
+expression: sorted(result)
+input_file: tests/fixtures/libosmium/t_io_data-n5w1r0.osm.pbf
+---
+[
+    Statement {
+        elem: Way,
+        id: 20,
+        ts: 1388534400000,
+        val: indoc! {r#"
+            osmt:highway "primary";
+            osmm:isClosed "false"^^xsd:boolean;
+            osmm:loc "Point(1.0 1.0)"^^geo:wktLiteral;
+            geo:hasGeometry <https://www.openstreetmap.org/geom/way/20>;
+            osmm:type "w";
+            osmm:version "1"^^xsd:integer;
+            osmm:user "test";
+            osmm:timestamp "2014-01-01T00:00:00Z"^^xsd:dateTime;
+            osmm:changeset "1"^^xsd:integer.
+            <https://www.openstreetmap.org/geom/way/20>
+            geo:asWKT "LINESTRING(1 1,1.1 1)"^^geo:wktLiteral.
+        "}#",
+    },
+]

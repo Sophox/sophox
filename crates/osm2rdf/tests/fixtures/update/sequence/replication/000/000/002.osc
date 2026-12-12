@@ -1,0 +1,4 @@
+<osmChange version="0.6" generator="t"><modify><way id="110" version="2" timestamp="2021-01-15T10:00:00Z" uid="2" user="bob" changeset="200"><tag k="highway" v="pedestrian"/><tag k="area" v="yes"/><nd ref="100"/><nd ref="101"/><nd ref="102"/><nd ref="103"/><nd ref="100"/></way>
+<way id="111" version="2" timestamp="2021-01-15T10:00:00Z" uid="2" user="bob" changeset="200"><tag k="name" v="x"/><nd ref="110"/><nd ref="111"/><nd ref="112"/><nd ref="113"/><nd ref="110"/></way>
+<relation id="304" version="2" timestamp="2021-01-15T10:00:00Z" uid="2" user="bob" changeset="200"><tag k="type" v="route"/><member type="way" ref="111" role="outer"/></relation>
+<relation id="305" version="2" timestamp="2021-01-15T10:00:00Z" uid="2" user="bob" changeset="200"><tag k="type" v="multipolygon"/><member type="way" ref="110" role="outer"/></relation></modify></osmChange>

@@ -1,0 +1,6 @@
+---
+source: tests/parser.rs
+expression: sorted(result)
+input_file: tests/fixtures/osm2rdf/dense_delete.osh.pbf
+---
+[]

@@ -1,0 +1,70 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<!-- A tiny extract that exercises every RDF encoding rule of osm2rdf.
+     Expected output: tests/snapshots/parser__generate_ttl@sophox__osm-000001.ttl.gz.snap -->
+<osm version="0.6" generator="testdata" upload="false">
+    <!-- untagged nodes are not emitted, but give ways and relations their locations -->
+    <node id="1" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="10.0" lon="20.0"/>
+    <node id="2" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="10.0" lon="20.5"/>
+    <node id="3" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="10.5" lon="20.5"/>
+    <node id="4" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="10.5" lon="20.0"/>
+    <node id="5" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="-33.8688" lon="151.2093"/>
+    <!-- a node whose only tag is created_by: emitted without osmm:loc -->
+    <node id="6" version="2" timestamp="2021-06-07T08:09:10Z" uid="2" user="bob" changeset="101" lat="1.0" lon="1.0">
+        <tag k="created_by" v="JOSM"/>
+    </node>
+    <!-- tag values: escaping, unicode, wikidata lists, wikipedia links, bad keys -->
+    <node id="7" version="3" timestamp="2022-12-31T23:59:59Z" uid="3" user="Zoë 🗺" changeset="102" lat="48.8584" lon="2.2945">
+        <tag k="name" v="Tour Eiffel"/>
+        <tag k="name:ja" v="エッフェル塔"/>
+        <tag k="note" v="quote &quot; backslash \ tab&#9;emoji 🗼"/>
+        <tag k="wikidata" v="Q243"/>
+        <tag k="subject:wikidata" v="Q1;Q2"/>
+        <tag k="brand:wikidata" v="Q1; Q2"/>
+        <tag k="not:wikidata" v="Q0"/>
+        <tag k="wikipedia" v="fr:Tour Eiffel"/>
+        <tag k="name:wikipedia" v="en:Eiffel Tower (Paris)/History?"/>
+        <tag k="bad:wikipedia" v="no language prefix"/>
+        <tag k="bad key" v="space in key"/>
+        <tag k="-leading-dash" v="invalid start"/>
+    </node>
+    <!-- an open way -->
+    <way id="10" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100">
+        <tag k="highway" v="residential"/>
+        <nd ref="1"/>
+        <nd ref="2"/>
+        <nd ref="3"/>
+    </way>
+    <!-- a closed way: osmm:loc is a point inside it -->
+    <way id="11" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100">
+        <tag k="building" v="yes"/>
+        <nd ref="1"/>
+        <nd ref="2"/>
+        <nd ref="3"/>
+        <nd ref="4"/>
+        <nd ref="1"/>
+    </way>
+    <!-- a way with a missing node: osmm:loc:error -->
+    <way id="12" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100">
+        <tag k="highway" v="path"/>
+        <nd ref="5"/>
+        <nd ref="999"/>
+    </way>
+    <!-- relation with node and way members, one empty role: gets osmm:loc from its members -->
+    <relation id="20" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100">
+        <tag k="type" v="multipolygon"/>
+        <tag k="landuse" v="grass"/>
+        <member type="way" ref="11" role="outer"/>
+        <member type="node" ref="5" role=""/>
+    </relation>
+    <!-- relation with a relation member: no osmm:loc -->
+    <relation id="21" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100">
+        <tag k="type" v="route_master"/>
+        <member type="relation" ref="20" role="route"/>
+        <member type="way" ref="10" role=""/>
+    </relation>
+    <!-- relation whose only member is missing: no osmm:loc -->
+    <relation id="22" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100">
+        <tag k="type" v="site"/>
+        <member type="node" ref="998" role="entrance"/>
+    </relation>
+</osm>

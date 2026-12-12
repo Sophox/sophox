@@ -1,0 +1,69 @@
+---
+source: tests/parser.rs
+expression: sorted(result)
+input_file: tests/fixtures/libosmium/examples_t_read_with_progress_data.osm.pbf
+---
+[
+    Statement {
+        elem: Way,
+        id: 701800,
+        ts: 1388534400000,
+        val: indoc! {r#"
+            osmt:test:section "mp-geom";
+            osmt:test:id "701";
+            osmm:isClosed "false"^^xsd:boolean;
+            osmm:loc "Point(7.11 1.04)"^^geo:wktLiteral;
+            geo:hasGeometry <https://www.openstreetmap.org/geom/way/701800>;
+            osmm:type "w";
+            osmm:version "1"^^xsd:integer;
+            osmm:user "test";
+            osmm:timestamp "2014-01-01T00:00:00Z"^^xsd:dateTime;
+            osmm:changeset "1"^^xsd:integer.
+            <https://www.openstreetmap.org/geom/way/701800>
+            geo:asWKT "LINESTRING(7.11 1.01,7.11 1.04,7.14 1.04)"^^geo:wktLiteral.
+        "}#",
+    },
+    Statement {
+        elem: Way,
+        id: 701801,
+        ts: 1388534400000,
+        val: indoc! {r#"
+            osmt:test:section "mp-geom";
+            osmt:test:id "701";
+            osmm:isClosed "false"^^xsd:boolean;
+            osmm:loc "Point(7.14 1.01)"^^geo:wktLiteral;
+            geo:hasGeometry <https://www.openstreetmap.org/geom/way/701801>;
+            osmm:type "w";
+            osmm:version "1"^^xsd:integer;
+            osmm:user "test";
+            osmm:timestamp "2014-01-01T00:00:00Z"^^xsd:dateTime;
+            osmm:changeset "1"^^xsd:integer.
+            <https://www.openstreetmap.org/geom/way/701801>
+            geo:asWKT "LINESTRING(7.14 1.04,7.14 1.01,7.11 1.01)"^^geo:wktLiteral.
+        "}#",
+    },
+    Statement {
+        elem: Relation,
+        id: 701900,
+        ts: 1388534400000,
+        val: indoc! {r#"
+            osmt:type "multipolygon";
+            osmt:test:section "mp-geom";
+            osmt:test:id "701";
+            osmt:landuse "forest";
+            osmm:has osmway:701800;
+            osmway:701800 "outer";
+            osmm:has osmway:701801;
+            osmway:701801 "outer";
+            osmm:loc "Point(7.125 1.025)"^^geo:wktLiteral;
+            geo:hasGeometry <https://www.openstreetmap.org/geom/relation/701900>;
+            osmm:type "r";
+            osmm:version "1"^^xsd:integer;
+            osmm:user "test";
+            osmm:timestamp "2014-01-01T00:00:00Z"^^xsd:dateTime;
+            osmm:changeset "1"^^xsd:integer.
+            <https://www.openstreetmap.org/geom/relation/701900>
+            geo:asWKT "POLYGON((7.11 1.04,7.11 1.01,7.14 1.01,7.14 1.04,7.11 1.04))"^^geo:wktLiteral.
+        "}#",
+    },
+]

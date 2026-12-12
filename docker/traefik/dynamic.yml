@@ -1,0 +1,44 @@
+# Traefik file-provider routes (Go template: {{ env "SOPHOX_HOST" }} comes from the traefik service's environment).
+# Using a file instead of Docker labels means Traefik never needs the Docker socket, which would give a compromised
+# Traefik control of the host.
+http:
+  routers:
+    sparql:
+      # OPTIONS is the CORS preflight, which sparql-proxy answers.
+      rule: Host(`{{ env "SOPHOX_HOST" }}`) && Path(`/sparql`) && (Method(`GET`) || Method(`POST`) || Method(`OPTIONS`))
+      entryPoints: [https]
+      service: sparql-proxy
+      middlewares: [security-headers, sparql-inflight]
+      priority: 20
+      tls: {}
+    gui:
+      rule: Host(`{{ env "SOPHOX_HOST" }}`) && (Method(`GET`) || Method(`HEAD`))
+      entryPoints: [https]
+      service: gui
+      middlewares: [security-headers]
+      priority: 10
+      tls: {}
+
+  middlewares:
+    sparql-inflight:
+      # At most 10 requests in flight per client address, so one client cannot fill the proxy and QLever queue.
+      inFlightReq:
+        amount: 10
+        sourceCriterion:
+          ipStrategy:
+            depth: 0
+    security-headers:
+      headers:
+        stsSeconds: 31536000
+        contentTypeNosniff: true
+        referrerPolicy: strict-origin-when-cross-origin
+
+  services:
+    sparql-proxy:
+      loadBalancer:
+        servers:
+          - url: http://sparql-proxy:8080
+    gui:
+      loadBalancer:
+        servers:
+          - url: http://gui:8080

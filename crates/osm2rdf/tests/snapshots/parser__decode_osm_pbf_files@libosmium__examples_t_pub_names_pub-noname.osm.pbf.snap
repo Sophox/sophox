@@ -1,0 +1,21 @@
+---
+source: tests/parser.rs
+expression: sorted(result)
+input_file: tests/fixtures/libosmium/examples_t_pub_names_pub-noname.osm.pbf
+---
+[
+    Statement {
+        elem: Node,
+        id: 167199652,
+        ts: 1293455702000,
+        val: indoc! {r#"
+            osmt:amenity "pub";
+            osmm:loc "Point(8.8919477 53.0526516)"^^geo:wktLiteral;
+            osmm:type "n";
+            osmm:version "3"^^xsd:integer;
+            osmm:user "KartoGrapHiti";
+            osmm:timestamp "2010-12-27T13:15:02Z"^^xsd:dateTime;
+            osmm:changeset "6777507"^^xsd:integer.
+        "}#",
+    },
+]

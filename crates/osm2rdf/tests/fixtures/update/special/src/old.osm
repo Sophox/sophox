@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Tags that gain and lose, a line that becomes an area (way 110) and an area that becomes a line (111), changed roles
+     and members, ways that change and also have a node that moves, a relation of a relation (302, 303), nodes that
+     are missing from the data (999, 998 appears), a node that is deleted under a way that does not change (55, way 145)
+     and in a relation (308), and values that SPARQL cannot take as they are: quotes, backslashes, a backslash before
+     a u or U (node 35 and the created 34), control characters, characters outside the BMP. -->
+<osm version="0.6" generator="t">
+<node id="30" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="20" lon="20"><tag k="shop" v="a"/></node>
+<node id="31" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="20" lon="20.1"></node>
+<node id="32" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="20" lon="20.2"><tag k="shop" v="k"/></node>
+<node id="33" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="20" lon="20.3"><tag k="shop" v="a"/></node>
+<node id="35" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="20" lon="20.5"><tag k="name" v="q&quot;uote back\slash nl&#10;nl tab&#9;tab cr&#13;cr uni\u0041x \n emoji&#x1F600;"/><tag k="wikipedia" v="en:Foo Bar&gt;x &amp; &quot;y&quot; \ #z"/><tag k="website" v="http://a.b/c&gt;d&quot;"/><tag k="wikidata" v="Q1;Q2"/><tag k="bad key" v="v"/><tag k="a:b" v="\"/><tag k="note" v="\U0001F600 and \\u0041 and a lone backslash at the end \"/></node>
+<node id="36" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="20" lon="20.35"></node>
+<node id="50" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="30" lon="30"></node>
+<node id="51" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="30" lon="30"></node>
+<node id="52" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="31" lon="31"></node>
+<node id="53" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="31" lon="31.1"></node>
+<node id="54" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="32" lon="32"></node>
+<node id="55" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="33" lon="33"></node>
+<node id="56" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="33" lon="33.1"></node>
+<node id="100" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="10.0" lon="10"></node>
+<node id="101" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="10.0" lon="10.01"></node>
+<node id="102" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="10.01" lon="10.01"></node>
+<node id="103" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="10.01" lon="10"></node>
+<node id="110" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="10.1" lon="10"></node>
+<node id="111" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="10.1" lon="10.01"></node>
+<node id="112" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="10.11" lon="10.01"></node>
+<node id="113" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="10.11" lon="10"></node>
+<node id="120" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="10.2" lon="10"></node>
+<node id="121" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="10.2" lon="10.01"></node>
+<node id="122" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="10.209999999999999" lon="10.01"></node>
+<node id="123" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="10.209999999999999" lon="10"></node>
+<node id="130" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="10.3" lon="10"></node>
+<node id="131" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="10.3" lon="10.01"></node>
+<node id="132" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="10.31" lon="10.01"></node>
+<node id="133" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="10.31" lon="10"></node>
+<way id="110" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100"><tag k="highway" v="pedestrian"/><nd ref="100"/><nd ref="101"/><nd ref="102"/><nd ref="103"/><nd ref="100"/></way>
+<way id="111" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100"><tag k="building" v="yes"/><nd ref="110"/><nd ref="111"/><nd ref="112"/><nd ref="113"/><nd ref="110"/></way>
+<way id="112" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100"><tag k="landuse" v="grass"/><nd ref="120"/><nd ref="121"/><nd ref="122"/><nd ref="123"/><nd ref="120"/></way>
+<way id="113" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100"><tag k="building" v="yes"/><nd ref="130"/><nd ref="131"/><nd ref="132"/><nd ref="133"/><nd ref="130"/></way>
+<way id="140" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100"><tag k="highway" v="path"/><nd ref="33"/><nd ref="36"/></way>
+<way id="141" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100"><tag k="highway" v="path"/><nd ref="50"/><nd ref="51"/></way>
+<way id="142" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100"><tag k="highway" v="path"/><nd ref="52"/><nd ref="53"/></way>
+<way id="143" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100"><tag k="highway" v="path"/><nd ref="54"/><nd ref="999"/></way>
+<way id="144" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100"><tag k="highway" v="path"/><nd ref="54"/><nd ref="998"/></way>
+<way id="145" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100"><tag k="highway" v="path"/><nd ref="55"/><nd ref="56"/></way>
+<way id="146" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100"><tag k="highway" v="path"/><nd ref="56"/><nd ref="54"/></way>
+<relation id="300" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100"><tag k="type" v="route"/><member type="way" ref="112" role="r1"/><member type="node" ref="36" role=""/><member type="way" ref="140" role=""/></relation>
+<relation id="301" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100"><tag k="type" v="route"/><member type="way" ref="112" role=""/></relation>
+<relation id="302" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100"><tag k="type" v="route"/><member type="relation" ref="301" role=""/></relation>
+<relation id="303" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100"><tag k="type" v="route"/><member type="relation" ref="302" role=""/><member type="node" ref="36" role=""/></relation>
+<relation id="304" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100"><tag k="type" v="multipolygon"/><member type="way" ref="111" role="outer"/></relation>
+<relation id="305" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100"><tag k="type" v="multipolygon"/><member type="way" ref="113" role="outer"/><member type="node" ref="131" role="x"/></relation>
+<relation id="306" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100"><tag k="type" v="route"/><member type="way" ref="145" role=""/><member type="way" ref="146" role=""/></relation>
+<relation id="307" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100"><tag k="type" v="route"/><member type="way" ref="110" role="outer"/></relation>
+<relation id="308" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100"><tag k="type" v="route"/><member type="node" ref="32" role=""/><member type="node" ref="36" role=""/><member type="node" ref="55" role=""/></relation>
+</osm>

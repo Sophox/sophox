@@ -1,0 +1,77 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<!-- The data `osm2rdf init-state` and the index start from in scripts/e2e.sh, and what replication/000/000/002.osc turns it into, which `just gen-pbf` makes new.osm.pbf of.
+     Squares: 1-4 (big) and 5-8 (small, inside it). Way 100 is a building around the big one, way 101 the small one,
+     and relation 200 a multipolygon of them. Way 102 is a line, relation 202 a collection of it and the bakery (11),
+     and relation 203 two shops. Way 104, relation 205 and node 12 are deleted by the update. -->
+<osm version="0.6" generator="testdata" upload="false">
+    <node id="1" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="48.8" lon="2.2"/>
+    <node id="2" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="48.8" lon="2.4"/>
+    <node id="3" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="48.9" lon="2.4"/>
+    <node id="4" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="48.9" lon="2.2"/>
+    <node id="5" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="48.84" lon="2.28"/>
+    <node id="6" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="48.84" lon="2.32"/>
+    <node id="7" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="48.86" lon="2.32"/>
+    <node id="8" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="48.86" lon="2.28"/>
+    <node id="10" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="48.85" lon="2.3">
+        <tag k="amenity" v="cafe"/>
+    </node>
+    <node id="11" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="48.82" lon="2.25">
+        <tag k="shop" v="bakery"/>
+    </node>
+    <node id="12" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="48.95" lon="2.5">
+        <tag k="shop" v="kiosk"/>
+    </node>
+    <node id="20" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="49.0" lon="2.6"/>
+    <node id="21" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="49.0" lon="2.7"/>
+    <node id="22" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="49.1" lon="2.7"/>
+    <node id="24" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="49.0" lon="3.0"/>
+    <node id="25" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100" lat="49.0" lon="3.1"/>
+    <way id="100" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100">
+        <tag k="building" v="yes"/>
+        <nd ref="1"/>
+        <nd ref="2"/>
+        <nd ref="3"/>
+        <nd ref="4"/>
+        <nd ref="1"/>
+    </way>
+    <way id="101" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100">
+        <tag k="landuse" v="grass"/>
+        <nd ref="5"/>
+        <nd ref="6"/>
+        <nd ref="7"/>
+        <nd ref="8"/>
+        <nd ref="5"/>
+    </way>
+    <way id="102" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100">
+        <tag k="highway" v="residential"/>
+        <nd ref="20"/>
+        <nd ref="21"/>
+        <nd ref="22"/>
+    </way>
+    <way id="104" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100">
+        <tag k="highway" v="path"/>
+        <nd ref="24"/>
+        <nd ref="25"/>
+    </way>
+    <relation id="200" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100">
+        <tag k="type" v="multipolygon"/>
+        <member type="way" ref="100" role="outer"/>
+        <member type="way" ref="101" role="inner"/>
+    </relation>
+    <relation id="202" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100">
+        <tag k="type" v="route"/>
+        <tag k="route" v="bus"/>
+        <member type="way" ref="102" role=""/>
+        <member type="node" ref="11" role="stop"/>
+    </relation>
+    <relation id="203" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100">
+        <tag k="type" v="site"/>
+        <member type="node" ref="10" role=""/>
+        <member type="node" ref="12" role="kiosk"/>
+    </relation>
+    <relation id="205" version="1" timestamp="2020-02-03T04:05:06Z" uid="1" user="alice" changeset="100">
+        <tag k="type" v="route"/>
+        <tag k="route" v="hiking"/>
+        <member type="way" ref="104" role=""/>
+    </relation>
+</osm>

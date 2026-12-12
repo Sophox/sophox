@@ -1,0 +1,43 @@
+[package]
+name = "osm2rdf"
+version = "0.3.1"
+description = "A tool to convert OpenStreetMap database dump into RDF TTL files for injesting into an RDF database"
+authors.workspace = true
+repository.workspace = true
+edition.workspace = true
+license.workspace = true
+keywords = ["osm", "rdf", "openstreetmap", "ttl"]
+categories = ["database", "science::geo "]
+rust-version.workspace = true
+publish = false
+exclude = ["/tests/fixtures", "/tests/snapshots"]
+
+[lib]
+
+name = "osm2rdf"
+
+[[bin]]
+name = "osm2rdf"
+path = "src/bin/main.rs"
+
+
+[dependencies]
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive", "env"] }
+flate2 = "1.1.11"
+env_logger = "0.11"
+geo = "0.34.0"
+log = "0.4.35"
+osmflow = { workspace = true, features = ["geometry", "osc"] }
+osmflow-state.workspace = true
+percent-encoding = "2.3.2"
+regex = "1.13.2"
+thiserror = "2"
+ureq = { version = "3.1", default-features = false, features = ["rustls"] }
+
+[dev-dependencies]
+insta = { version = "1.49.0", features = ["yaml", "redactions", "glob", "json"] }
+tempfile = { version = "3.27.0", default-features = false }
+
+[lints]
+workspace = true

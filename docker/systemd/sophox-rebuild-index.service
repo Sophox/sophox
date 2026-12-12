@@ -1,0 +1,13 @@
+[Unit]
+Description=Fold Sophox QLever updates into the main index
+Documentation=https://docs.qlever.dev/rebuild-index/
+After=sophox.service docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+# Change to where the repo is checked out on the server.
+WorkingDirectory=/opt/sophox
+ExecStart=/opt/sophox/scripts/rebuild-index.sh
+# About 20 minutes per 10 billion triples on fast NVMe; leave room for a slow disk.
+TimeoutStartSec=12h
