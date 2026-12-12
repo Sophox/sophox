@@ -1,8 +1,8 @@
 # Sophox on QLever: plan
 
-Status: 2026-12-09. Work happens on branch `qlever` of this repo.
+Status: 2026-12-11. Work happens on branch `qlever` of this repo, which merges into `main` at the switch through the draft PR [#42](https://github.com/Sophox/sophox/pull/42). Every change goes into `qlever` as its own PR, after `just test` passes locally and in CI.
 
-The server will be rebuilt from scratch once this is ready. The owner runs the first planet import by hand. There is no migration of the Blazegraph journal; everything is rebuilt from a planet file.
+At the switch, sophox.org moves to the test stack that already runs beside Blazegraph on the server: its index is built from a planet file and kept current by the updater, and the weekly rebuild takes over from there. There is no migration of the Blazegraph journal. Blazegraph is stopped at the switch, and its journal (864 GB) is deleted about three days later, once QLever has run cleanly.
 
 ## Decisions
 
@@ -66,13 +66,13 @@ osmway:123  osmm:loc "Point(lon lat)"^^geo:wktLiteral ;   # unchanged: represent
 | `sparql-proxy` | `crates/sparql-proxy` | Public `/sparql`. Adds missing prefixes, allows only read queries, sets CORS. |
 | `osm2rdf-update` | `crates/osm2rdf`, `update` subcommand | Applies minutely diffs to QLever. |
 | `osm2rdf parse` | same binary | Planet import, run by hand. |
-| `gui` | wikidata-query-gui, rebuilt (Phase C) | Static files. |
+| `gui` | wikidata-query-gui, rebuilt (Phase C) | Static files. Branch `qlever` of Sophox/wikidata-query-gui, draft PR [#5](https://github.com/Sophox/wikidata-query-gui/pull/5), merged at the switch. |
 | `traefik` | v3.8 (already upgraded) | TLS and routing. |
 | `rebuild` | a scheduled `qlever rebuild-index` | Folds accumulated updates into the main index, weekly to start. |
 
-Open: the OSM wiki's own Wikibase items (`osmd:`). They are not Wikidata, and the OSM wiki has no SPARQL endpoint of its own, so federation isn't possible. Keep them as a small `osm2rdf wiki` subcommand later, or drop them?
+Dropped at the switch: the OSM wiki's own Wikibase items (`osmd:`, `osmdt:`) and the key usage counts (`osmm:count_*`). They are not Wikidata, and the OSM wiki has no SPARQL endpoint of its own, so federation isn't possible. A small `osm2rdf wiki` subcommand can bring them back later if they are missed.
 
-Open: osm2pgsql, PostGIS and `osm-regions-server`. They exist only for the GUI's MapRegions view. With full geometries in QLever, MapRegions could fetch shapes with `geof:asGeoJSON`, and all three could go.
+Retired at the switch: osm2pgsql, PostGIS and `osm-regions-server`. They exist only for the GUI's MapRegions view, which comes back once the index has full geometries, fetching shapes with `geof:asGeoJSON`. This also ends the open Dependabot alert on `osm-regions-server`'s `pg-promise`.
 
 ## Builds
 
@@ -152,7 +152,7 @@ Start a fresh branch from upstream [wikidata-query-gui](https://github.com/wikim
    - Include the December 2026 work: `6453d4b` OAuth 2.0, `c93d011` popup fix, `71396e9` dots and expired-token recovery.
    - Remove votes and their UI.
    - Send full `PREFIX` lines rather than relying on the proxy. Today `EditorData.js:441` sends `osmroot:` undeclared, but that query only reads votes, so it goes away.
-   - Browser checklist against `master.apis.dev.openstreetmap.org`:
+   - Browser checklist against `master.apis.dev.openstreetmap.org`, after the switch (the test site has no TLS, so it checks only the read-only parts):
      - OAuth2 login and logout
      - load a task query
      - dots and popups at zoom 14–19
@@ -161,7 +161,7 @@ Start a fresh branch from upstream [wikidata-query-gui](https://github.com/wikim
      - an expired token
 3. **OSM prefixes, entity links, labels for `osm*` IDs, iD link.**
 4. **Examples from the OSM wiki** (`Template:Sophox`), rewritten for QLever (see the next section).
-5. **MapRegions** (using `geof:asGeoJSON` if PostGIS is dropped) **and the data-freshness icons**, read from `schema:dateModified`.
+5. **The data-freshness icon**, read from `schema:dateModified`. **MapRegions** waits for the geometry rebuild and then uses `geof:asGeoJSON`.
 
 ## Phase D: query compatibility
 
@@ -183,8 +183,8 @@ The user documentation is on the OSM wiki, not in this repo. Checked 2026-12-11:
 
 - [Sophox/Example queries/Raw](https://wiki.openstreetmap.org/wiki/Sophox/Example_queries/Raw) holds the 133 examples of the GUI's Examples panel, in `{{SPARQL}}` templates (not `Template:Sophox`), so the test script must read both.
   - 36 use Blazegraph-only syntax outside a Wikidata `SERVICE` block: `SERVICE wikibase:label` (10), `wikibase:around` (4), `wikibase:box` (2), and `hint:` or `bd:` parameters.
-  - 16 use the wiki's own items (`osmd:`, `osmdt:`, `osmm:count_*`), which depend on the open `osmd:` decision.
-  - 1 uses MapRegions.
+  - 16 use the wiki's own items (`osmd:`, `osmdt:`, `osmm:count_*`), which are dropped: rewrite them without those items, or remove them.
+  - 1 uses MapRegions, which is gone until the index has geometries.
 - [Sophox](https://wiki.openstreetmap.org/wiki/Sophox):
   - **Infobox:** the code is Rust and JavaScript, no longer Python.
   - **Important Changes:** announce QLever, and link the Blazegraph-to-QLever rewrites (the table above).
@@ -196,9 +196,9 @@ The user documentation is on the OSM wiki, not in this repo. Checked 2026-12-11:
     - Timestamps are written with `Z`, not `+00:00`.
   - **Other Data Sources:**
     - Remove *Wikipedia Page View Counters*.
-    - *OSM Metadata* and *Key Usage Statistics* follow the `osmd:` decision.
+    - Remove *OSM Metadata* and *Key Usage Statistics*, since `osmd:` and `osmm:count_*` are dropped.
   - **External Data Sources:** remove *Overpass Integration* and its *Parameters*. `SERVICE wikibase:tabular` lived in the `wikidata-query-rdf` fork, and its example also needs `hint:Query hint:optimizer`.
-  - **Generating Polygon Files:** follows the MapRegions decision.
+  - **Generating Polygon Files:** remove it until MapRegions comes back with the geometries.
   - **Current limitations:** "OSM geometries are not imported" is no longer true once the index has them.
 - [Sophox Editor](https://wiki.openstreetmap.org/wiki/Sophox_Editor): remove voting (`"vote"` in the task JSON, "vote on changes before saving"), since votes are dropped. Blazegraph held no vote triples on 2026-12-11; its journal dates from 2024-01-10.
 
@@ -228,7 +228,7 @@ The user documentation is on the OSM wiki, not in this repo. Checked 2026-12-11:
 - After the cut-over, delete these from the repo:
   - `osm2rdf/` (Python), `osm2rdf.rs/`, `vote-server/`, `wikidata-query-rdf`
   - the old compose files
-  - `osm-to-pgsql/` and `osm-regions-server/`, if PostGIS is dropped
+  - `osm-to-pgsql/` and `osm-regions-server/`
 
 ## Alternatives considered
 
