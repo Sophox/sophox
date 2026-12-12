@@ -66,7 +66,7 @@ osmway:123  osmm:loc "Point(lon lat)"^^geo:wktLiteral ;   # unchanged: represent
 | `sparql-proxy` | `crates/sparql-proxy` | Public `/sparql`. Adds missing prefixes, allows only read queries, sets CORS. |
 | `osm2rdf-update` | `crates/osm2rdf`, `update` subcommand | Applies minutely diffs to QLever. |
 | `osm2rdf parse` | same binary | Planet import, run by hand. |
-| `gui` | wikidata-query-gui, rebuilt (Phase C) | Static files. Branch `qlever` of Sophox/wikidata-query-gui, draft PR [#5](https://github.com/Sophox/wikidata-query-gui/pull/5), merged at the switch. |
+| `gui` | wikidata-query-gui, rebuilt (Phase C) | Static files, served by nginx with the GUI repo's `production/nginx.conf`. Sophox/wikidata-query-gui rebuilt on upstream GitLab `main` ([#6](https://github.com/Sophox/wikidata-query-gui/pull/6)). |
 | `traefik` | v3.8 (already upgraded) | TLS and routing. |
 | `rebuild` | a scheduled `qlever rebuild-index` | Folds accumulated updates into the main index, weekly to start. |
 
@@ -144,7 +144,7 @@ Built (`crates/osm2rdf/src/update.rs` and `sparql.rs`; the commands are in `docs
 
 ## Phase C: GUI, Map Editor first
 
-Start a fresh branch from upstream [wikidata-query-gui](https://github.com/wikimedia/wikidata-query-gui) master and re-apply Sophox features by hand. The fork split from upstream in 2018, so a rebase can't work. Check first whether `query-next.wikidata.org` runs a newer build, and base the port on that if so.
+Start a fresh branch from upstream and re-apply Sophox features by hand. The fork split from upstream in 2018, so a rebase can't work. Upstream moved from Gerrit/GitHub to [GitLab `wmde/wikidata-query-gui`](https://gitlab.wikimedia.org/repos/wmde/wikidata-query-gui); its `main` is what `query-next.wikidata.org` runs (ES modules, an enforced Content Security Policy, and a `sparql.engine: "qlever"` mode). The port is based on GitLab `main` of December 2026. The policy and the nginx config that serves the GUI are in the GUI repo's `production/nginx.conf`.
 
 1. **Minimal config:** endpoint `/sparql`, OSM wiki as the Wikibase, brand.
 2. **Map Editor** (top priority).

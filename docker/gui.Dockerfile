@@ -10,36 +10,19 @@
 FROM node:24.24.0-alpine3.25 AS build
 # Some dependencies (grunt-merge-i18n) are git URLs.
 RUN apk add --no-cache git bash
+# Puppeteer (used only by the GUI's tests) would download Chrome during npm ci; the build does not need it.
+ENV PUPPETEER_SKIP_DOWNLOAD=true
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci
 COPY . .
-# The build script is `grunt build` (clean, then less, copy, concat, cssmin, uglify, filerev, usemin, htmlmin, merge-i18n).
+# The build script is `grunt build` (clean, less, copy, concat, cssmin, uglify, filerev, rollup, usemin, htmlmin, merge-i18n).
 # It writes the site to /app/build.
 RUN npm run build
 
 FROM nginxinc/nginx-unprivileged:1.31.7-alpine3.24
-COPY <<'EOF' /etc/nginx/conf.d/default.conf
-server {
-    listen 8080;
-    root /usr/share/nginx/html;
-    index index.html;
-    server_tokens off;
-    gzip on;
-    gzip_types text/css application/javascript application/json image/svg+xml;
-    add_header X-Content-Type-Options nosniff always;
-    # grunt-filerev renames js/*.js and css/*.css to name.<20 hex digits of md5>.ext, so those never change.
-    location ~ "\.[0-9a-f]{20}\.(js|css)$" {
-        add_header Cache-Control "public, max-age=31536000, immutable";
-        add_header X-Content-Type-Options nosniff always;
-    }
-    location / {
-        try_files $uri $uri/ =404;
-        # index.html, custom-config.json and everything else without a hash is revalidated on every load.
-        add_header Cache-Control "no-cache";
-        add_header X-Content-Type-Options nosniff always;
-    }
-}
-EOF
+# The nginx server block, with the Content Security Policy and the .mjs MIME type, lives in the GUI repo next to the
+# code it describes; its QUnit test (Csp.test.mjs) checks the policy against the hosts the GUI talks to.
+COPY --from=build /app/production/nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /app/build /usr/share/nginx/html
 EXPOSE 8080
