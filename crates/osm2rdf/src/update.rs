@@ -402,7 +402,7 @@ impl Sink for QleverSink {
     /// An index with no marker is one that no batch has been applied to, and the state trusts it to be of the data the
     /// state is of. A state imported from another file than the index (another download of the planet, say) would then
     /// skip the diffs between them, so such an index must have the time of the state's data as its own (see
-    /// [`SAME_SOURCE_MILLIS`]), or this fails.
+    /// `SAME_SOURCE_MILLIS`), or this fails.
     fn applied(&mut self) -> Result<Option<Applied>, QleverError> {
         let marker = self.marker()?;
         let Some(sent) = self.read_in_flight()? else {
