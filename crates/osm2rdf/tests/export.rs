@@ -356,6 +356,36 @@ fn files_an_updater_leaves_stop_an_export_and_a_catch_up() {
     ]);
 }
 
+/// A failed export is not a whole index: it must not end with the time and the marker, which `update` would trust.
+#[test]
+fn a_failed_export_has_no_marker_and_fails() {
+    let tmp = TempDir::new().unwrap();
+    let replication = replication(&fixtures().join("update/basic/replication"), tmp.path());
+    let state = init_state(
+        &fixtures().join("update/basic/old.osm.pbf"),
+        &replication,
+        tmp.path(),
+        &[],
+    );
+    let out = tmp.path().join("export.ttl");
+    let output = Command::new(env!("CARGO_BIN_EXE_osm2rdf"))
+        .env("OSM2RDF_TEST_FAIL_EXPORT_AFTER", "1")
+        .args(["export", "--workers", "1", "--state-dir"])
+        .arg(&state)
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let text = fs::read_to_string(&out).unwrap();
+    assert!(
+        !text.contains("osmm:applied") && !text.contains("dateModified"),
+        "{text}"
+    );
+    // The same export, not failed, has them
+    let whole = export(&state, tmp.path(), &[]);
+    assert!(whole.contains("osmm:applied"));
+}
+
 #[test]
 fn an_export_goes_to_stdout_with_the_log_on_stderr() {
     let tmp = TempDir::new().unwrap();

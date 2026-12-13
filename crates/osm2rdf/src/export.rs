@@ -137,7 +137,12 @@ pub fn export(args: &ExportArgs) -> anyhow::Result<Stats> {
         run(&reader, &tasks, &options, workers, &writer)
     });
     // Wait for the output even if the export failed
-    let written = writer.finish();
+    // The document ends with the time and the marker only if every range was exported
+    let written = if result.is_ok() {
+        writer.finish_complete()
+    } else {
+        writer.finish()
+    };
     let stats = result?;
     written.context("writing the output")?;
     info!("Exported in {:.1?}", t.elapsed());
@@ -250,11 +255,18 @@ fn work(
     started: Instant,
 ) -> anyhow::Result<()> {
     let mut out = Outbox::new(writer);
+    // A failure for the tests to cause, as a state that cannot be read does: the number of ranges to read before it
+    let fail_after = std::env::var("OSM2RDF_TEST_FAIL_EXPORT_AFTER")
+        .ok()
+        .and_then(|n| n.parse::<usize>().ok());
     loop {
         if failed.load(Ordering::Relaxed) {
             return Ok(());
         }
         let i = next.fetch_add(1, Ordering::Relaxed);
+        if fail_after.is_some_and(|n| i >= n) {
+            bail!("a failure asked for by OSM2RDF_TEST_FAIL_EXPORT_AFTER");
+        }
         let Some(task) = tasks.get(i) else {
             return out.flush();
         };

@@ -149,14 +149,15 @@ osm2rdf export --state-dir state [--workers n] [the conversion flags of parse] t
 ```
 
 `export` writes, for every tagged node, way and relation of the state, the statements `parse` writes for the same data
-(the same triples: the tests compare them for every fixture, and for Massachusetts), with the prefixes once at the top.
+(the same triples: the tests compare them on the fixtures, and it was checked by hand on Massachusetts, 56.8 M statements identical apart from the two `osmroot:` lines), with the prefixes once at the top.
 The ID space is cut into ranges that threads (`--workers`, CPUs less two by default) take as they finish, so objects come
 in no particular order, each with its statements together, and memory is bounded. It reads one snapshot of the state.
 The document ends with two statements about the dataset: `osmroot: schema:dateModified`, the time of the state's
 position (of the last diff it applied, as `update` writes it, not that of the newest object as `parse` does), and the
 marker `osmroot: osmm:applied "<state id>:<revision>:<sequence>"` of the state's position, exactly as an `update` leaves
 it, so that `update --state-dir state` on an index made from the export goes on with the next diff. Give `export` the
-conversion flags the index is to be kept current with.
+conversion flags the index is to be kept current with. They are written only after every part of the state was read:
+an export that fails ends without them, and is not a whole index.
 
 It refuses a state made with `--no-tags`, one with a `halted` or `in-flight` file (`update` was stopped in the middle of a
 request, so what the index is at is unknown), and one with a batch left unfinished by a crash (`catch-up` or `update`

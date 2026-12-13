@@ -22,7 +22,7 @@ Docker publishes container ports past `ufw`, so the stack must publish nothing b
 
 `scripts/import-planet.sh`, run by `sophox-import.service` (survives logout; starts again at boot until the import is complete; no automatic restart on failure), does steps 1 to 6 below. Each step writes `$SOPHOX_DATA/import/<step>.done` and is skipped when that exists; at the end it writes `$SOPHOX_DATA/import/complete`. Follow it with `journalctl -fu sophox-import`; after a failure fix the cause and `systemctl start sophox-import`. Steps, in order: `images`, `download`, `init-state`, `index`, `start`, `timer`, `cleanup`. Settings (the environment of `install.sh`, kept in `/etc/sophox/import.env`): `PLANET_URL`, `PLANET_FILE` (a local file instead of the download; never deleted), `STXXL_MEMORY` (default `12G`), `EXTRA_PARSE_FLAGS`, `QLEVER_WAIT_MINUTES` (45).
 
-Settings in `/etc/sophox/import.env` are merged: a run of `install.sh` with some of them in its environment sets those and keeps the others. A planet file already on the disk can be used with `PLANET_FILE`. The import warns (does not stop) when `SOPHOX_DATA` has less than 2.5 TB free or the machine less than 100 GB RAM, unless `PLANET_URL` or `PLANET_FILE` is set.
+Settings in `/etc/sophox/import.env` are merged: a run of `install.sh` with some of them in its environment sets those and keeps the others. A planet file already on the disk can be used with `PLANET_FILE`. The import warns (does not stop) when `SOPHOX_DATA` has less than 2.7 TB free or the machine less than 100 GB RAM, unless `PLANET_URL` or `PLANET_FILE` is set.
 
 Doing it by hand, as root (the containers of the index and the state run as `sophox`, `-u SOPHOX_UID:SOPHOX_GID`, which `scripts/build-index.sh` takes as `RUN_USER`):
 
@@ -40,7 +40,7 @@ mkdir -m 700 $SOPHOX_DATA/acme && chown $(id -u sophox):$(id -g sophox) $SOPHOX_
 | Planet PBF | 96 GB, downloads in 20-60 min | planet-261130.osm.pbf |
 | Node cache of `parse` (`--node-store paged`) | 55 GB, deleted after | `osm2rdf parse --help` |
 | `parse` time | measured 45 min without geometries, 1 h 49 min with (into QLever) | this server, below; estimate was 2-2.5 h from | us-west (2.7 GB) converting in 124 s with geometries (56 s without) |
-| `init-state` and its state | measured 34-35 min; 186 GB | this server, below |
+| `init-state` and its state | measured 34-35 min and 186 GB without tags; with tags (the default) estimated 330-370 GB, from Massachusetts (625 MB to 1.2 GB) | this server, below |
 | Triples | measured 15.0 B without geometries, 17.5 B with (1.26 B geometries) | this server, below |
 | Index | measured 503 GB with geometries (241 GB without); the index directory peaks at 1.07 TB during the build | this server, below; allow 1.5 TB |
 | Index build time | measured 4 h 3 min with geometries (2 h 13 min without) | the planet of 2026-12-07 on this server, see below; Freiburg measured 20 h for 100 B triples on a 16-core machine |
@@ -48,7 +48,7 @@ mkdir -m 700 $SOPHOX_DATA/acme && chown $(id -u sophox):$(id -g sophox) $SOPHOX_
 | Temporary disk during the index build | about as much as the index | |
 | Weekly rebuild | about 20 min per 10 B triples, so about 1 h; needs free space for a second index | docs.qlever.dev/rebuild-index |
 
-Disk, worst case: PBF 96 GB + node cache 55 GB + updater state 186 GB + index 1.5 TB + temporary files of the index build 1.5 TB = about 3.3 of the 3.5 TB, which is tight; the measured planet index (503 GB, 1.07 TB in the index directory at the peak) is far below this worst case. (I could not verify that `qlever-index` can put its temporary files on another volume; they are named after the index and written next to it, so plan for one volume.) After the import the PBF and the node cache are deleted (step 6). The weekly rebuild needs free space for a second index; `scripts/rebuild-index.sh` refuses to start with less than 1.25 times the index free.
+Disk, worst case: PBF 96 GB + node cache 55 GB + updater state with tags about 350 GB (estimate) + index 1.5 TB + temporary files of the index build 1.5 TB = about 3.5 TB, which is all of the 3.5 TB; the measured planet index (503 GB, 1.07 TB in the index directory at the peak) is far below this worst case. (I could not verify that `qlever-index` can put its temporary files on another volume; they are named after the index and written next to it, so plan for one volume.) After the import the PBF and the node cache are deleted (step 6). The weekly rebuild needs free space for a second index; `scripts/rebuild-index.sh` refuses to start with less than 1.25 times the index free.
 
 Measured on this server on 2026-12-11, planet of 2026-12-07, without geometries (`--skip-geometry --add-rel-loc`): `parse` 45 min with 12 workers, 15.0 B triples in 98 files of 44 GB; `init-state` 35 min (20 min with the faster import of nyurik/osmflow#86, once released), a 186 GB state; index build 2 h 13 min with a peak of 54 GiB of memory, index 241 GB.
 
