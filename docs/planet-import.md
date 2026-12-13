@@ -12,10 +12,10 @@ This page is the reference for what the scripts do, and for doing it by hand. Se
 
 `scripts/install.sh HOST EMAIL` (root, safe to run again):
 
-- installs Docker Engine, Buildx and Compose from Docker's apt repository and holds them at their version (`apt-mark hold`: upgrade Docker on purpose only), with log rotation in `/etc/docker/daemon.json`; installs `ufw` (ssh, 80, 443), `unattended-upgrades`, `smartmontools` and `rasdaemon`;
+- installs Docker Engine, Buildx and Compose from Docker's apt repository and keeps them current through `unattended-upgrades` (a drop-in adds Docker's apt origin), with log rotation and `live-restore` in `/etc/docker/daemon.json` (a Docker upgrade does not stop the containers); installs `ufw` (ssh, 80, 443), `unattended-upgrades`, `smartmontools` and `rasdaemon`;
 - turns off ssh passwords (`/etc/ssh/sshd_config.d/10-sophox.conf`) only if the account that runs it (root, or the `sudo` user) has a key in its `authorized_keys`, so it cannot lock you out; otherwise it warns, naming the accounts that do have keys. `ufw` allows the ports `sshd` listens on (22 by default), 80 and 443;
 - mounts `/proc` with `hidepid=2,gid=procview` and puts `systemd-logind`, `polkit` and the user who ran `sudo` in group `procview` (see [Access token](#access-token)); root sees all processes anyway;
-- makes the system user `sophox` (UID from 1200, never 999, which is the QLever image's own user; not in the `docker` group), which owns the data (`SOPHOX_DATA`, default `/srv/sophox`): QLever and the updater run as it. Root runs docker and the import, and owns the repo, which it clones with the `wikidata-query-gui` submodule into `REPO_DIR` (default `/opt/sophox`). It writes `docker/.env` (host, e-mail, a fresh `QLEVER_ACCESS_TOKEN`, paths, the user's UID/GID; mode 600, root's, never overwritten) and installs the systemd units from `docker/systemd/`. On a second run it refuses a different `SOPHOX_DATA` or `REPO_DIR` than the installed ones, and does not update the repo while the import runs;
+- makes the system user `sophox` (UID from 1200, never 999, which is the QLever image's own user; not in the `docker` group), which owns the data (`SOPHOX_DATA`, default `/srv/sophox`, with `acme/` for Traefik's certificates, mode 700): QLever and the updater run as it. Root runs docker and the import, and owns the repo, which it clones with the `wikidata-query-gui` submodule into `REPO_DIR` (default `/opt/sophox`). It writes `docker/.env` (host, e-mail, a fresh `QLEVER_ACCESS_TOKEN`, paths, the user's UID/GID; mode 600, root's, never overwritten) and installs the systemd units from `docker/systemd/`. On a second run it refuses a different `SOPHOX_DATA` or `REPO_DIR` than the installed ones, and does not update the repo while the import runs;
 - starts `sophox-import.service`.
 
 Docker publishes container ports past `ufw`, so the stack must publish nothing but Traefik, as `docker/compose.yml` does. Everything the server runs is built from this repo and its `wikidata-query-gui` submodule; the only secret is the QLever access token in `docker/.env`.
@@ -27,9 +27,10 @@ Settings in `/etc/sophox/import.env` are merged: a run of `install.sh` with some
 Doing it by hand, as root (the containers of the index and the state run as `sophox`, `-u SOPHOX_UID:SOPHOX_GID`, which `scripts/build-index.sh` takes as `RUN_USER`):
 
 ```bash
-export SOPHOX_DATA=/srv/sophox                    # index/ and state/ are used by the stack; the rest is scratch space
+export SOPHOX_DATA=/srv/sophox                    # index/, state/ and acme/ are used by the stack; the rest is scratch space
 export REPO=/opt/sophox                           # this repo
 mkdir -p $SOPHOX_DATA/{planet,cache,index,state}
+mkdir -m 700 $SOPHOX_DATA/acme && chown $(id -u sophox):$(id -g sophox) $SOPHOX_DATA/acme   # Traefik's certificates; it runs as that user
 ```
 
 ## Estimates
