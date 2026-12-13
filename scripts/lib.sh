@@ -42,6 +42,7 @@ wait_qlever_healthy() { # minutes
 sparql_via_traefik() { # query
   local port="${TRAEFIK_HTTPS_PORT:-443}" bind="${TRAEFIK_BIND:-127.0.0.1}"
   [[ "$bind" != 0.0.0.0 ]] || bind=127.0.0.1
+  [[ "$bind" != *:* ]] || bind="[$bind]" # an IPv6 address
   curl -sk -m 60 --resolve "$SOPHOX_HOST:$port:$bind" "https://$SOPHOX_HOST:$port/sparql" \
     -H 'Accept: text/tab-separated-values' --data-urlencode "query=$1" || true
 }

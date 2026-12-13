@@ -145,15 +145,21 @@ check "the reindex timer is still enabled" systemctl is-enabled --quiet sophox-r
 # ---- sophox-reindex ----------------------------------------------------------------------------------------------------
 # Small settings, as an operator would put in /etc/sophox/reindex.env
 printf '%s\n' REINDEX_MEMORY=2g REINDEX_STXXL_MEMORY=1G REINDEX_THREADS=2 REINDEX_TRIPLES_PER_BATCH=100000 \
-  REINDEX_EXPORT_WORKERS=2 REINDEX_WAIT_MINUTES=5 | sudo tee /etc/sophox/reindex.env >/dev/null
+  REINDEX_EXPORT_WORKERS=2 REINDEX_WAIT_MINUTES=5 REINDEX_UPDATER_SETTLE_SECONDS=10 | sudo tee /etc/sophox/reindex.env >/dev/null
 running() { [[ "$(sudo docker inspect -f '{{.State.Running}}' "$1" 2>/dev/null)" == true ]]; }
 started_of() { sudo docker inspect -f '{{.State.StartedAt}}' "$1"; }
 index_before="$(sudo stat -c %i "$DATA/index")"
 
 # A build that cannot work (a memory limit of 8 MB) fails before the switch: the live index and the updater are as they were
 printf 'REINDEX_MEMORY=8m\n' | sudo tee -a /etc/sophox/reindex.env >/dev/null
-t1=$SECONDS
+t1=$SECONDS t_fail="$(date '+%F %T')"
 if timeout 300 sudo systemctl start sophox-reindex; then fail "the reindex with a memory limit of 8 MB succeeded"; else log "ok   a failing build fails the reindex ($((SECONDS - t1)) s)"; fi
+# It failed for the intended reason: the updater was stopped, the build failed, and the cleanup ran
+failed_log="$(sudo journalctl -u sophox-reindex --since "$t_fail" --no-pager)"
+for what in 'stopping the updater' 'removing .*index.new and starting the updater again' 'FAILED'; do
+  if grep -q "$what" <<<"$failed_log"; then log "ok   the failed run's journal has '$what'"; else fail "the failed run's journal lacks '$what'"; fi
+done
+check "after the failed build: its logs were kept" bash -c "ls $DATA/reindex-logs/*/sophox.BUILD-FAILED"
 check "after the failed build: index.new is gone" test ! -e "$DATA/index.new"
 check "after the failed build: the live index is the old one" bash -c "[[ \$(sudo stat -c %i $DATA/index) == $index_before ]]"
 check "after the failed build: the updater is running again" running sophox-osm2rdf-update-1

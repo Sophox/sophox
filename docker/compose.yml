@@ -121,7 +121,12 @@ services:
     environment:
       QLEVER_ACCESS_TOKEN: ${QLEVER_ACCESS_TOKEN:?set QLEVER_ACCESS_TOKEN in docker/.env}
     volumes:
-      - ${SOPHOX_DATA:?set SOPHOX_DATA in docker/.env}/index:/data
+      # Long syntax: Docker must not make an empty index directory when it is missing (after a crash in the middle of the
+      # switch of scripts/reindex.sh), but refuse to start QLever
+      - type: bind
+        source: ${SOPHOX_DATA:?set SOPHOX_DATA in docker/.env}/index
+        target: /data
+        bind: { create_host_path: false }
     ulimits:
       nofile: { soft: 1048576, hard: 1048576 }
     stop_grace_period: 60s

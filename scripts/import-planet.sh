@@ -142,7 +142,9 @@ osm2rdf() {
 # --- c. updater state, with tags (they are what `export` makes the index from) ----------------------------------------
 init_state() {
   # This step runs only when there is no finished state, so what is in the directory is left over from a failed run
-  rm -f "$MARK/state-with-tags"
+  [[ -s "$PBF" ]] || die "the planet file $PBF is not there (it is deleted after the catch-up): delete $MARK/download.done and run systemctl start sophox-import again"
+  # A new state invalidates what was made from the old one
+  rm -f "$MARK/state-with-tags" "$MARK/catch-up.done" "$MARK/index.done"
   mkdir -p "$SOPHOX_DATA/state"
   find "$SOPHOX_DATA/state" -mindepth 1 -delete
   chown "$SUID:$SGID" "$SOPHOX_DATA/state"
@@ -265,6 +267,8 @@ log "import starting; data in $SOPHOX_DATA, planet: ${PLANET_FILE:-$PLANET_URL}"
 mkdir -p "$MARK"
 preflight
 step images build_images
+# The planet file is deleted after the catch-up: if the state has to be made again, it is downloaded again
+[[ -e "$MARK/init-state.done" || -s "$PBF" ]] || rm -f "$MARK/download.done"
 step download download
 step init-state init_state
 step catch-up catch_up
