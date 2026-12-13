@@ -145,9 +145,10 @@ EOF
   else
     log "docker: already installed with compose and buildx; kept"
   fi
-  # Docker's patch releases (security fixes; containerd.io bundles runc) come from unattended-upgrades. live-restore keeps
-  # the containers running while dockerd is replaced, but only for patch releases, so docker-ce is pinned to the
-  # installed major.minor: a new release is installed on purpose. Without live-restore, an upgrade would stop QLever
+  # Docker's minor and patch releases (security fixes; containerd.io bundles runc) come from unattended-upgrades, as Docker
+  # patches only its newest minor release. live-restore keeps the containers running while dockerd is replaced (should
+  # it not, the restart policy brings them back and QLever reloads). docker-ce is pinned to its installed major version:
+  # a new major version is installed on purpose. Without live-restore, an upgrade would stop QLever
   # (up to 30 min to reload), so the packages stay held.
   local p
   if grep -q live-restore /etc/docker/daemon.json; then
@@ -156,18 +157,18 @@ EOF
     done
     # download.docker.com's Release files say "Origin: Docker" (Ubuntu and Debian)
     write_if_changed /etc/apt/apt.conf.d/52sophox-docker-upgrades 'Unattended-Upgrade::Origins-Pattern { "origin=Docker"; };'
-    # 5:29.1.3-1~ubuntu.24.04~noble -> 5:29.1.*
+    # 5:29.10.2-1~ubuntu.24.04~noble -> 5:29.*
     local dver
-    dver="$(dpkg-query -W -f '${Version}' docker-ce 2>/dev/null | sed -n 's/^\([0-9]*:[0-9]*\.[0-9]*\)\..*/\1/p')"
+    dver="$(dpkg-query -W -f '${Version}' docker-ce 2>/dev/null | sed -n 's/^\([0-9]*:[0-9]*\)\..*/\1/p')"
     if [[ -n "$dver" ]]; then
-      write_if_changed /etc/apt/preferences.d/sophox-docker "# Written by scripts/install.sh. Patch releases of Docker install by themselves (live-restore keeps the containers
-# running); a new release (major.minor) does not. To move to one: remove or edit this pin, apt upgrade, and expect the
-# containers to restart. A run of install.sh then pins the new release.
+      write_if_changed /etc/apt/preferences.d/sophox-docker "# Written by scripts/install.sh. Docker's minor and patch releases install by themselves (live-restore keeps the
+# containers running); a new major version does not. To move to one: remove or edit this pin, apt upgrade, and expect
+# the containers to restart. A run of install.sh then pins the new major version.
 Package: docker-ce docker-ce-cli
 Pin: version $dver.*
 Pin-Priority: 1001"
     else
-      warn "could not read the version of docker-ce; Docker is not pinned to its release"
+      warn "could not read the version of docker-ce; Docker is not pinned to its major version"
     fi
   else
     for p in docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin; do

@@ -36,7 +36,7 @@ When it prints `import complete`, `https://sophox.org/` is up. If a step fails, 
 
 - **Minutely updates.** The `osm2rdf-update` container applies each OSM diff to QLever.
 - **Weekly index compaction.** QLever keeps updates in a delta that every query has to merge in, and the delta grows by the minute. `sophox-rebuild-index.timer` runs `scripts/rebuild-index.sh` on Sundays, which has QLever fold the delta into its main index in-process: no downtime and no re-import. It needs free disk for a second copy of the index.
-- **Security.** Unattended security updates; Docker's patch releases install automatically (`live-restore` keeps the containers running); a new Docker release (major.minor) is installed on purpose, see `/etc/apt/preferences.d/sophox-docker`. Traefik runs as the unprivileged `sophox` user. Only Traefik publishes ports (80 and 443). Other users' processes are hidden (`/proc` with `hidepid=2`, group `procview`): the user who ran the installer with `sudo` is in the group and sees everything after logging in again; add other administrators with `usermod -aG procview NAME`, as the QLever token is on a command line.
+- **Security.** Unattended security updates; Docker's minor and patch releases install automatically (`live-restore` keeps the containers running); a new major version of Docker is installed on purpose, see `/etc/apt/preferences.d/sophox-docker`. Traefik runs as the unprivileged `sophox` user. Only Traefik publishes ports (80 and 443). Other users' processes are hidden (`/proc` with `hidepid=2`, group `procview`): the user who ran the installer with `sudo` is in the group and sees everything after logging in again; add other administrators with `usermod -aG procview NAME`, as the QLever token is on a command line.
 
 ## Day 2
 
