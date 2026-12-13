@@ -66,14 +66,14 @@ jobs:
       - name: Cached rust images
         if: steps.rel.outputs.relevant == 'true'
         id: rust-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: ~/images/rust.tar
           key: img-rust-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/**', '!crates/*/tests/**', 'docker/rust.Dockerfile', 'rust-toolchain.toml') }}
       - name: Cached gui image
         if: steps.rel.outputs.relevant == 'true'
         id: gui-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: ~/images/gui.tar
           key: img-gui-${{ steps.gui.outputs.sha }}-${{ hashFiles('docker/gui.Dockerfile', 'docker/gui.Dockerfile.dockerignore') }}
@@ -91,6 +91,19 @@ jobs:
             docker build -f docker/gui.Dockerfile -t sophox/gui:local wikidata-query-gui
             docker save -o ~/images/gui.tar sophox/gui:local
           fi
+      # Saved right after the build, not at the end of the job: a failing test must not throw the images away
+      - name: Save rust images
+        if: steps.rel.outputs.relevant == 'true' && steps.rust-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/images/rust.tar
+          key: ${{ steps.rust-cache.outputs.cache-primary-key }}
+      - name: Save gui image
+        if: steps.rel.outputs.relevant == 'true' && steps.gui-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/images/gui.tar
+          key: ${{ steps.gui-cache.outputs.cache-primary-key }}
       - name: Pull the pinned QLever and Traefik in the background
         if: steps.rel.outputs.relevant == 'true'
         run: |

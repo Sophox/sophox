@@ -102,7 +102,8 @@ if [[ -e /etc/ssh/sshd_config.d/10-sophox.conf ]]; then
 else
   log "ok   no ssh key on this machine: the sshd drop-in was skipped"
 fi
-check "docker/.env is mode 600 and root's" bash -c "[[ \$(stat -c '%a %U' /opt/sophox/docker/.env) == '600 root' ]]"
+env_mode="$(sudo stat -c '%a %U' /opt/sophox/docker/.env)"
+if [[ "$env_mode" == '600 root' ]]; then log "ok   docker/.env is mode 600 and root's"; else fail "docker/.env is '$env_mode', not '600 root'"; fi
 check "the index belongs to sophox" bash -c "[[ \$(stat -c %U $DATA/index/sophox.index.pso) == sophox ]]"
 
 # The updater applies the fixture's diff: poll, as it needs a moment after the stack starts
