@@ -23,6 +23,7 @@ NET="sophox-e2e-$$"
 TOKEN="e2e-token"
 PORT="${E2E_PORT:-18080}"
 
+# shellcheck disable=SC2329,SC2317 # runs through the EXIT trap
 cleanup() {
   docker ps -aq --filter "name=^$NET-" | xargs -r docker rm -f >/dev/null 2>&1 || true
   docker network rm "$NET" >/dev/null 2>&1 || true
@@ -77,7 +78,7 @@ wait_for() { # url
   done
 }
 
-echo "== Indexing $(ls "$WORK/ttl" | wc -l) file(s)"
+echo "== Indexing $(find "$WORK/ttl" -type f | wc -l) file(s)"
 build_index main "$WORK/ttl"
 
 echo "== Starting QLever and sparql-proxy"
@@ -205,7 +206,7 @@ scenario() { # name, --max-diffs
   wait_for "$OLD_URL"
   wait_for "$NEW_URL"
   # Replication servers serve gzipped diffs; the fixtures keep them as text
-  cp -r "$dir/replication" "$WORK/$1-replication"
+  cp -R "$dir/replication" "$WORK/$1-replication"
   gzip "$WORK/$1-replication"/000/000/*.osc
 
   triples "$OLD_URL" >"$WORK/before.nt"
@@ -276,7 +277,7 @@ else
 fi
 labelled() { docker ps -aq --filter "label=sophox-index-dir=$1"; } # dir: the containers of a build into it
 no_containers() { # name, dir
-  if [[ -n "$(labelled "$2")" ]]; then echo "FAIL stream: $1: containers left behind"; FAILED=1; docker rm -f $(labelled "$2") >/dev/null; fi
+  if [[ -n "$(labelled "$2")" ]]; then echo "FAIL stream: $1: containers left behind"; FAILED=1; labelled "$2" | xargs -r docker rm -f >/dev/null; fi
 }
 no_containers "a failing parse" "$WORK/stream-bad"
 
@@ -333,6 +334,6 @@ elif grep -q 'Containers of a build' "$WORK/refused.log" && grep -q 'in progress
 else
   echo "FAIL stream: the new build did not refuse as it should:"; cat "$WORK/refused.log"; FAILED=1
 fi
-docker rm -f $(labelled "$KILLED") >/dev/null 2>&1 || true
+labelled "$KILLED" | xargs -r docker rm -f >/dev/null 2>&1 || true
 
 exit $FAILED

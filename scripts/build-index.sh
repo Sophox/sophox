@@ -26,6 +26,8 @@
 #   TRIPLES_PER_BATCH=10000000 triples per parser batch (settings key num-triples-per-batch); memory grows with threads * this
 #   NUM_THREADS=               threads for the first pass (default: all)
 #   NOFILE=1048576             open-files limit inside the container
+#   RUN_USER=UID:GID           the user of the containers (default: yours); the files they write are then that user's.
+#                              Run as root, the script's own files in INDEX_DIR are root's: chown them afterwards
 #   DOCKER_RUN_OPTS=           extra options for every `docker run` here, both containers in streaming mode, split at
 #                              spaces: e.g. "--label job=index --cpus 20 --memory 100g"
 #   OSM2RDF_IMAGE=sophox/osm2rdf:local   the image of `osm2rdf parse` (streaming mode)
@@ -69,6 +71,7 @@ PARSER_BUFFER_SIZE="${PARSER_BUFFER_SIZE:-100M}"
 TRIPLES_PER_BATCH="${TRIPLES_PER_BATCH:-10000000}"
 NUM_THREADS="${NUM_THREADS:-}"
 NOFILE="${NOFILE:-1048576}"
+RUN_USER="${RUN_USER:-$(id -u):$(id -g)}"
 OSM2RDF_IMAGE="${OSM2RDF_IMAGE:-sophox/osm2rdf:local}"
 NODE_CACHE_DIR="${NODE_CACHE_DIR:-}"
 read -r -a EXTRA_OPTS <<<"${DOCKER_RUN_OPTS:-}"
@@ -110,7 +113,7 @@ if [[ -z "$STREAM" ]]; then
 
   cmd="$(qlever_command "$inputs")"
   echo "Indexing ${#files[@]} files from $TTL_DIR into $INDEX_DIR (log: $INDEX_DIR/sophox.index-log.txt)"
-  docker run --rm -u "$(id -u):$(id -g)" --ulimit "nofile=$NOFILE:$NOFILE" ${EXTRA_OPTS[@]+"${EXTRA_OPTS[@]}"} \
+  docker run --rm -u "$RUN_USER" --ulimit "nofile=$NOFILE:$NOFILE" ${EXTRA_OPTS[@]+"${EXTRA_OPTS[@]}"} \
     -v "$TTL_DIR:/ttl:ro" -v "$INDEX_DIR:/data" -w /data "$QLEVER_IMAGE" -c "$cmd" | show
   test -s "$INDEX_DIR/sophox.index.pso" || { echo "Index build failed" >&2; exit 1; }
   exit 0
@@ -145,6 +148,8 @@ find "$INDEX_DIR" -maxdepth 1 -name 'sophox.*' ! -name sophox.BUILD-FAILED -dele
 RUN="sophox-index-$$"
 FIFO_DIR="$(mktemp -d)"
 mkfifo "$FIFO_DIR/ttl.fifo"
+# Run as root (sophox-import.service does), the containers still run as RUN_USER: they must reach the FIFO
+[[ $EUID -ne 0 ]] || chown "$RUN_USER" "$FIFO_DIR" "$FIFO_DIR/ttl.fifo"
 MADE_CACHE_DIR=""
 if [[ -z "$NODE_CACHE_DIR" ]]; then
   NODE_CACHE_DIR="$INDEX_DIR/osm2rdf-cache"
@@ -163,11 +168,11 @@ cleanup() {
   local rc=$?
   trap '' INT TERM
   docker rm -f "$RUN-parse" "$RUN-qlever" >/dev/null 2>&1 || true
-  [[ -n "$PARSE_PID" ]] && wait "$PARSE_PID" 2>/dev/null || true
-  [[ -n "$QLEVER_PID" ]] && wait "$QLEVER_PID" 2>/dev/null || true
+  if [[ -n "$PARSE_PID" ]]; then wait "$PARSE_PID" 2>/dev/null || true; fi
+  if [[ -n "$QLEVER_PID" ]]; then wait "$QLEVER_PID" 2>/dev/null || true; fi
   rm -rf "$FIFO_DIR"
   rm -f "$NODE_CACHE_DIR/osm2rdf-nodes.cache"
-  [[ -n "$MADE_CACHE_DIR" ]] && rmdir "$NODE_CACHE_DIR" 2>/dev/null || true
+  if [[ -n "$MADE_CACHE_DIR" ]]; then rmdir "$NODE_CACHE_DIR" 2>/dev/null || true; fi
   if [[ -z "$OK" ]]; then
     [[ -n "$MARKED" ]] || mark_failed "stopped before the index was complete (exit status $rc)"
     echo "Index build failed: $INDEX_DIR/sophox.BUILD-FAILED" >&2
@@ -183,7 +188,7 @@ echo "Converting $PBF_NAME and indexing the stream into $INDEX_DIR (logs: sophox
 # `sh` opens the FIFO as stdout, then becomes osm2rdf: a write error (the reader is gone) fails it, and its exit status is the container's.
 # Each side is a subshell whose status is its pipeline's (pipefail), so that the log tails are written before it ends.
 (
-  docker run --rm --name "$RUN-parse" --label "$LABEL" -u "$(id -u):$(id -g)" ${EXTRA_OPTS[@]+"${EXTRA_OPTS[@]}"} \
+  docker run --rm --name "$RUN-parse" --label "$LABEL" -u "$RUN_USER" ${EXTRA_OPTS[@]+"${EXTRA_OPTS[@]}"} \
     -v "$PBF_DIR:/planet:ro" -v "$FIFO_DIR:/stream" -v "$NODE_CACHE_DIR:/cache" \
     --entrypoint sh "$OSM2RDF_IMAGE" -c 'exec osm2rdf parse "$@" > /stream/ttl.fifo' sh \
     --node-cache /cache/osm2rdf-nodes.cache ${PARSE_FLAGS[@]+"${PARSE_FLAGS[@]}"} "/planet/$PBF_NAME" - \
@@ -191,7 +196,7 @@ echo "Converting $PBF_NAME and indexing the stream into $INDEX_DIR (logs: sophox
 ) &
 PARSE_PID=$!
 (
-  docker run --rm --name "$RUN-qlever" --label "$LABEL" -u "$(id -u):$(id -g)" --ulimit "nofile=$NOFILE:$NOFILE" \
+  docker run --rm --name "$RUN-qlever" --label "$LABEL" -u "$RUN_USER" --ulimit "nofile=$NOFILE:$NOFILE" \
     ${EXTRA_OPTS[@]+"${EXTRA_OPTS[@]}"} -v "$FIFO_DIR:/stream" -v "$INDEX_DIR:/data" -w /data "$QLEVER_IMAGE" -c "$cmd" | show
 ) &
 QLEVER_PID=$!

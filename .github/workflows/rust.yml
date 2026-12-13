@@ -2,7 +2,7 @@ name: Rust
 
 on:
   push:
-    branches: [main, qlever]
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -17,6 +17,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      - run: shellcheck scripts/*.sh # fast, so first; settings in .shellcheckrc
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@v2
         with:
@@ -33,3 +34,81 @@ jobs:
         with:
           tool: just
       - run: just e2e
+
+  # scripts/install.sh on a fresh runner, importing a tiny fixture: the whole path an operator takes, minus the planet.
+  # Fast: a no-op when nothing relevant changed, and the images come from a cache keyed by what they are built from.
+  install:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2 # HEAD^1 is the base of a PR's merge commit, and the previous commit on main
+      - name: Relevant?
+        id: rel
+        run: |
+          set -o pipefail
+          # A failing diff counts as relevant: better a needless run than a skipped one
+          if [[ "${{ github.event_name }}" == workflow_dispatch ]] ||
+            ! changed="$(git diff --name-only HEAD^1 HEAD)" ||
+            grep -qE '^(scripts/|docker/|crates/|Cargo\.toml$|Cargo\.lock$|rust-toolchain\.toml$|wikidata-query-gui$|\.github/workflows/|\.shellcheckrc$)' <<<"$changed"; then
+            echo "relevant=true" >>"$GITHUB_OUTPUT"
+          else
+            echo "Nothing the install depends on changed: skipped"
+            echo "relevant=false" >>"$GITHUB_OUTPUT"
+          fi
+      - name: Submodule commit
+        if: steps.rel.outputs.relevant == 'true'
+        id: gui
+        run: |
+          git submodule update --init --depth 1 wikidata-query-gui
+          echo "sha=$(git rev-parse HEAD:wikidata-query-gui)" >>"$GITHUB_OUTPUT"
+      - name: Cached rust images
+        if: steps.rel.outputs.relevant == 'true'
+        id: rust-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/images/rust.tar
+          key: img-rust-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/**', '!crates/*/tests/**', 'docker/rust.Dockerfile', 'rust-toolchain.toml') }}
+      - name: Cached gui image
+        if: steps.rel.outputs.relevant == 'true'
+        id: gui-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/images/gui.tar
+          key: img-gui-${{ steps.gui.outputs.sha }}-${{ hashFiles('docker/gui.Dockerfile', 'docker/gui.Dockerfile.dockerignore') }}
+      - name: Load or build the images
+        if: steps.rel.outputs.relevant == 'true'
+        run: |
+          mkdir -p ~/images
+          # The builds are those of scripts/import-planet.sh (docker compose build uses the same Dockerfiles and contexts)
+          if [[ "${{ steps.rust-cache.outputs.cache-hit }}" == true ]]; then docker load -i ~/images/rust.tar; else
+            docker build -f docker/rust.Dockerfile --target osm2rdf -t sophox/osm2rdf:local .
+            docker build -f docker/rust.Dockerfile --target sparql-proxy -t sophox/sparql-proxy:local .
+            docker save -o ~/images/rust.tar sophox/osm2rdf:local sophox/sparql-proxy:local
+          fi
+          if [[ "${{ steps.gui-cache.outputs.cache-hit }}" == true ]]; then docker load -i ~/images/gui.tar; else
+            docker build -f docker/gui.Dockerfile -t sophox/gui:local wikidata-query-gui
+            docker save -o ~/images/gui.tar sophox/gui:local
+          fi
+      # Saved right after the build, not at the end of the job: a failing test must not throw the images away
+      - name: Save rust images
+        if: steps.rel.outputs.relevant == 'true' && steps.rust-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/images/rust.tar
+          key: ${{ steps.rust-cache.outputs.cache-primary-key }}
+      - name: Save gui image
+        if: steps.rel.outputs.relevant == 'true' && steps.gui-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/images/gui.tar
+          key: ${{ steps.gui-cache.outputs.cache-primary-key }}
+      - name: Pull the pinned QLever and Traefik in the background
+        if: steps.rel.outputs.relevant == 'true'
+        run: |
+          nohup bash -c 'docker pull "$(sed -n "s/^QLEVER_IMAGE=//p" docker/qlever.env)"; docker pull "$(sed -n "s/^ *image: \(traefik:[^ ]*\).*/\1/p" docker/compose.yml)"' >/tmp/pull.log 2>&1 &
+      - name: Install and check
+        if: steps.rel.outputs.relevant == 'true'
+        run: |
+          scripts/ci-install-test.sh

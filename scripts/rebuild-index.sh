@@ -98,9 +98,11 @@ fi
 
 # An interrupted rebuild leaves rebuild.<time>.tmp in the index directory. Changes in the last 5 minutes mean that a
 # rebuild (started by someone else) is probably still running.
+# shellcheck disable=SC2016 # single quotes on purpose: the container's shell expands the variables, not this one
 running="$(qexec bash -c 'find /data -maxdepth 2 -path "/data/rebuild.*.tmp*" -mmin -5 -print -quit; true')" \
   || die "Could not look for a running rebuild"
 [[ -z "$running" ]] || die "A rebuild seems to be running already (recent changes in $running)"
+# shellcheck disable=SC2016 # as above
 stale="$(qexec bash -c 'for d in /data/rebuild.*.tmp; do [ -d "$d" ] && echo "$d"; done; true')" \
   || die "Could not look for leftover rebuild directories"
 if [[ -n "$stale" ]]; then
@@ -114,6 +116,7 @@ if [[ -n "$stale" ]]; then
 fi
 
 # The new index is about as big as the old one (a bit bigger with the delta). Need 1.25 times that free.
+# shellcheck disable=SC2016 # as above
 disk="$(qexec bash -c 'echo $(stat -c %s /data/sophox.index.* /data/sophox.vocabulary.* /data/sophox.internal.* | awk "{s+=\$1} END {print int(s/1024)}") $(df -Pk /data | awk "NR==2 {print \$4}")')" \
   || die "Could not measure the index and the free disk"
 [[ "$disk" =~ ^[0-9]+\ [0-9]+$ ]] || die "Unexpected disk numbers: $disk"
