@@ -2,19 +2,18 @@
 //! its replication diffs. What QLever does with them is for `scripts/e2e.sh`.
 
 use std::convert::Infallible;
-use std::fs;
-use std::io::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use clap::Parser as _;
-use flate2::Compression;
-use flate2::write::GzEncoder;
 use osm2rdf::ConvertArgs;
 use osm2rdf::render::Options;
 use osm2rdf::update::render_batch;
 use osmflow_state::osmflow::osc::Replication;
 use osmflow_state::{Applied, Batch, FollowOpts, ImportOpts, Sink, State, StateBuilder};
 use tempfile::TempDir;
+
+mod common;
+use common::copy_gzipped;
 
 /// What `osm2rdf update` renders with when it is given no conversion flags.
 fn options() -> Options {
@@ -86,26 +85,6 @@ fn requests(scenario: &str, max_diffs: u64) -> (Vec<String>, i64, TempDir) {
     state.follow(&replication, &mut sink, &opts).unwrap();
     let id = sink.applied.expect("a batch was applied").id;
     (sink.requests, id, tmp)
-}
-
-/// Copies a replication directory, with its `.osc` files gzipped as a server serves them.
-fn copy_gzipped(from: &Path, to: &Path) {
-    fs::create_dir_all(to).unwrap();
-    for entry in fs::read_dir(from).unwrap() {
-        let (from, name) = (entry.as_ref().unwrap().path(), entry.unwrap().file_name());
-        if from.is_dir() {
-            copy_gzipped(&from, &to.join(&name));
-        } else if from.extension().is_some_and(|e| e == "osc") {
-            let mut gz = GzEncoder::new(
-                fs::File::create(to.join(format!("{}.gz", name.to_string_lossy()))).unwrap(),
-                Compression::default(),
-            );
-            gz.write_all(&fs::read(&from).unwrap()).unwrap();
-            gz.finish().unwrap();
-        } else {
-            fs::copy(&from, to.join(&name)).unwrap();
-        }
-    }
 }
 
 #[test]

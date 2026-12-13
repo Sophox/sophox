@@ -123,7 +123,8 @@ osm2rdf init-state --state-dir state planet.osm.pbf
 osm2rdf update --state-dir state --sparql-url http://localhost:7001/ --access-token-env QLEVER_ACCESS_TOKEN
 ```
 
-`init-state` keeps the topology of the file (node locations, the nodes of ways, the members of relations) in
+`init-state` keeps the topology of the file (node locations, the nodes of ways, the members of relations) and, unless
+`--no-tags`, the tags and metadata of its objects (the state is then about twice the size) in
 `--state-dir`, with its place in the replication stream (`--replication-url`, `--sequence`). `update` applies the
 diffs after that place to the state and to QLever, as SPARQL UPDATE requests with the bearer token in the named
 environment variable, until `--once`, or for ever (`--max-diffs`, `--wait`). Created, modified and deleted objects have
@@ -135,6 +136,39 @@ with a marker (`osmroot: osmm:applied "<state id>:<revision>:<sequence>"`) that 
 the others) must be given to `update` as they were to `parse`. A failure that may have left part of a batch in QLever stops `update` with a `halted` file in the state directory, which
 must be deleted after checking the data; so does a request that a kill cut off (named in `in-flight`) that QLever does not have. See `src/update.rs`, `src/sparql.rs` and
 [docs/planet-import.md](../../docs/planet-import.md).
+
+### Making the index from the state
+
+A state with tags has all the data of the index, so a new index can be made from it, with no planet download:
+
+```shell
+# Bring the state to the present, with no QLever (the stream is the state's, or --replication-url)
+osm2rdf catch-up --state-dir state
+# The same Turtle as `parse` writes, from the state; `-` is stdout
+osm2rdf export --state-dir state [--workers n] [the conversion flags of parse] ttl.fifo
+```
+
+`export` writes, for every tagged node, way and relation of the state, the statements `parse` writes for the same data
+(the same triples: the tests compare them on the fixtures, and it was checked by hand on Massachusetts, 56.8 M statements identical apart from the two `osmroot:` lines), with the prefixes once at the top.
+The ID space is cut into ranges that threads (`--workers`, CPUs less two by default) take as they finish, so objects come
+in no particular order, each with its statements together, and memory is bounded. It reads one snapshot of the state.
+The document ends with two statements about the dataset: `osmroot: schema:dateModified`, the time of the state's
+position (of the last diff it applied, as `update` writes it, not that of the newest object as `parse` does), and the
+marker `osmroot: osmm:applied "<state id>:<revision>:<sequence>"` of the state's position, exactly as an `update` leaves
+it, so that `update --state-dir state` on an index made from the export goes on with the next diff. Give `export` the
+conversion flags the index is to be kept current with. They are written only after every part of the state was read:
+an export that fails ends without them, and is not a whole index.
+
+It refuses a state made with `--no-tags`, one with a `halted` or `in-flight` file (`update` was stopped in the middle of a
+request, so what the index is at is unknown), and one with a batch left unfinished by a crash (`catch-up` or `update`
+finishes it). A state's files are locked while a process has it open, so `update`, `catch-up` and another `export` fail
+with "in use" on a state being exported, and the export cannot see a half-applied batch.
+
+`catch-up` applies the diffs to the state alone, with a sink that stores nothing, until the state is up to date (it
+never waits for newer diffs). It is for a state that is new, or whose index is to be replaced by one made from the state:
+a state with a running index that `update` keeps current must not be caught up alone, since its index would be behind the
+state, and `update` refuses an index that is out of step with the state. It cannot tell, except by refusing a state with a
+`halted` or `in-flight` file.
 
 ## Relation to the Python importer
 

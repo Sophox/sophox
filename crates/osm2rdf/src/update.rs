@@ -2,8 +2,10 @@
 //! `update` applies the replication diffs after it to the state and, through [`QleverSink`], to QLever.
 //!
 //! The state ([`osmflow_state`]) keeps the topology of the whole planet in local files: node locations, the nodes of
-//! ways, the members of relations. QLever has the tags and everything else, so the state keeps no tags. For each batch
-//! of diffs the state tells what changed, and what [`QleverSink`] sends QLever is, by what changed:
+//! ways, the members of relations, and by default their tags and metadata too, which `export` needs to make the whole
+//! index from the state (see [`crate::export`]); with `init-state --no-tags` it keeps no tags, which QLever has. A
+//! state with tags keeps them current as it applies the diffs. For each batch of diffs the state tells what changed,
+//! and what [`QleverSink`] sends QLever is, by what changed:
 //!
 //! | Change                                      | Sent                                                            |
 //! |---------------------------------------------|-----------------------------------------------------------------|
@@ -22,6 +24,9 @@
 //!
 //! Objects are rendered with the options that the flags of `parse` give ([`ConvertArgs`]), which must be those of the
 //! conversion the index was made with.
+//!
+//! `catch-up` applies the diffs to the state alone ([`StateOnlySink`]), to bring a state up to the present before an
+//! index is exported from it.
 
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -37,7 +42,8 @@ use log::{info, warn};
 use osmflow_state::osmflow::osc::Replication;
 use osmflow_state::osmflow::{Location, Member, Timestamp};
 use osmflow_state::{
-    Applied, Batch, FollowOpts, ImportOpts, Sink, State, StateBuilder, StateStoreError, Stop,
+    Applied, Batch, FollowOpts, ImportOpts, Position, Reader, Sink, State, StateBuilder,
+    StateStoreError, Stop,
 };
 use ureq::Agent;
 
@@ -115,11 +121,15 @@ pub struct InitStateArgs {
     /// timestamp.
     #[arg(long)]
     sequence: Option<u64>,
+    /// Keep no tags or metadata of ways, relations and nodes: the state is smaller and faster to make and update, but
+    /// `export` cannot make an index from it. By default the tags are kept, and `update` keeps them current.
+    #[arg(long)]
+    no_tags: bool,
     /// The OSM PBF file the index was made from, which must be sorted by type and ID.
     input_file: PathBuf,
 }
 
-/// Runs the `init-state` command: makes the state, without tags, of a PBF file.
+/// Runs the `init-state` command: makes the state of a PBF file, with its tags unless `--no-tags`.
 pub fn init_state(args: &InitStateArgs) -> anyhow::Result<()> {
     let url = args
         .replication
@@ -128,7 +138,7 @@ pub fn init_state(args: &InitStateArgs) -> anyhow::Result<()> {
         .unwrap_or(PLANET_URL);
     let replication = ReplicationArgs::open(url, &args.state_dir)?;
     let opts = ImportOpts {
-        tags: false,
+        tags: !args.no_tags,
         // Only a server's stream is stored: a directory is for a test, and not where the data goes on. Without one, the
         // state keeps the URL in the file's header, if it has one, so an extract imported from a directory still
         // continues from its server.
@@ -216,6 +226,109 @@ pub fn update(args: &UpdateArgs) -> anyhow::Result<()> {
     info!("Updating from diff {}", position.sequence + 1);
     let stats = state.follow(&replication, &mut sink, &opts)?;
     println!("Updated:\n{stats:#?}");
+    Ok(())
+}
+
+/// Arguments of `catch-up`.
+#[derive(Args, Debug)]
+pub struct CatchUpArgs {
+    /// The state made by `init-state`.
+    #[arg(long, value_name = "dir")]
+    state_dir: PathBuf,
+    #[command(flatten)]
+    replication: ReplicationArgs,
+    /// The most diffs applied in one batch. Merged, they cost far less than one at a time. 60 by default.
+    #[arg(long, value_name = "n")]
+    max_diffs: Option<u64>,
+}
+
+/// A sink with no store behind it: it takes every batch and keeps nothing, so that the state alone goes on. It says it
+/// has the state's own revision and sequence, which is what lets the state continue from where it is.
+#[derive(Debug)]
+pub struct StateOnlySink {
+    done: Applied,
+}
+
+impl StateOnlySink {
+    /// A sink that has what the state is at.
+    pub fn new(position: &Position) -> Self {
+        Self {
+            done: Applied {
+                id: position.id,
+                revision: position.revision,
+                sequence: position.sequence,
+            },
+        }
+    }
+}
+
+impl Sink for StateOnlySink {
+    type Error = std::convert::Infallible;
+
+    fn applied(&mut self) -> Result<Option<Applied>, Self::Error> {
+        Ok(Some(self.done))
+    }
+
+    fn apply(&mut self, batch: &Batch<'_>) -> Result<(), Self::Error> {
+        self.done = Applied {
+            id: batch.id,
+            revision: batch.revision,
+            sequence: *batch.sequences.end(),
+        };
+        Ok(())
+    }
+}
+
+/// Runs the `catch-up` command: applies the diffs after the state's sequence to the state alone, until it is up to date
+/// with the stream. A signal lets the batch in progress finish first.
+///
+/// This is for a state whose index is to be made from the state itself (`export`), or is yet to be made: the state then
+/// moves on and no index follows it. For a state with an index that `update` keeps current, it would leave the index
+/// behind the state, which `update` then refuses (the index's marker is out of step). So it refuses a state that has a
+/// `halted` or `in-flight` file, which only `update` leaves. It cannot tell otherwise whether an index follows the state.
+pub fn catch_up(args: &CatchUpArgs) -> anyhow::Result<()> {
+    refuse_updater_files(&args.state_dir)?;
+    let mut state = State::open(&args.state_dir)
+        .with_context(|| format!("opening the state in {}", args.state_dir.display()))?;
+    let position = state.position()?;
+    let url = args
+        .replication
+        .replication_url
+        .as_deref()
+        .or(position.url.as_deref())
+        .context("the state names no stream of diffs: give --replication-url")?;
+    let replication = ReplicationArgs::open(url, &args.state_dir)?;
+
+    let stop = Stop::new();
+    let _signals = stop.on_signals(|_| info!("Stopping once the batch in progress is done"))?;
+    let mut opts = FollowOpts {
+        once: true,
+        stop,
+        ..FollowOpts::default()
+    };
+    if let Some(max_diffs) = args.max_diffs {
+        opts.max_diffs = max_diffs;
+    }
+    let mut sink = StateOnlySink::new(&position);
+    info!("Catching up from diff {}", position.sequence + 1);
+    let stats = state.follow(&replication, &mut sink, &opts)?;
+    println!("Caught up:\n{stats:#?}");
+    Ok(())
+}
+
+/// Fails if the state directory has a [`HALT`] or [`IN_FLIGHT`] file: `update` was stopped in the middle of a request to
+/// an index that may have part of a batch, so the state's position is not one that an index can be said to be at.
+pub(crate) fn refuse_updater_files(state_dir: &Path) -> anyhow::Result<()> {
+    for name in [HALT, IN_FLIGHT] {
+        let file = state_dir.join(name);
+        if file.exists() {
+            bail!(
+                "{} exists: `update` was stopped in the middle of a request to QLever, whose index may have part of a batch. \
+                 Check the index, or rebuild it, and then delete the file.",
+                file.display()
+            );
+        }
+    }
     Ok(())
 }
 
@@ -583,7 +696,7 @@ fn write_durable(path: &Path, text: &str) -> Result<(), QleverError> {
 
 /// Turns the changes of a batch into the SPARQL UPDATE request that brings QLever up to date with them.
 pub fn render_batch(batch: &Batch<'_>, options: &Options) -> Result<String, StateStoreError> {
-    let lookup = StateLookup::new(batch);
+    let lookup = StateLookup::new(batch.reader);
     let mut update = Update::default();
 
     for (&id, edit) in batch.changes.nodes() {
@@ -656,24 +769,24 @@ pub fn render_batch(batch: &Batch<'_>, options: &Options) -> Result<String, Stat
 }
 
 /// What rendering needs to know besides the object: node locations and the nodes of ways, from the state as it is
-/// after the batch.
-struct StateLookup<'a> {
-    batch: &'a Batch<'a>,
+/// after the batch, or as a snapshot of it is.
+pub(crate) struct StateLookup<'a> {
+    reader: &'a Reader<'a>,
     /// The first read of the state that failed: [`Lookup`] has no way to say so, and a thing it cannot find is only
     /// missing, which leaves out a geometry, but one it could not read aborts the batch.
     error: RefCell<Option<StateStoreError>>,
 }
 
 impl<'a> StateLookup<'a> {
-    fn new(batch: &'a Batch<'a>) -> Self {
+    pub(crate) fn new(reader: &'a Reader<'a>) -> Self {
         Self {
-            batch,
+            reader,
             error: RefCell::new(None),
         }
     }
 
     /// Runs a rendering that reads through this lookup, and fails if a read of the state did.
-    fn read<T>(&self, render: impl FnOnce(&Self) -> T) -> Result<T, StateStoreError> {
+    pub(crate) fn read<T>(&self, render: impl FnOnce(&Self) -> T) -> Result<T, StateStoreError> {
         let rendered = render(self);
         match self.error.take() {
             Some(e) => Err(e),
@@ -684,14 +797,14 @@ impl<'a> StateLookup<'a> {
 
 impl Lookup for StateLookup<'_> {
     fn node(&self, id: i64) -> Option<Location> {
-        self.batch.reader.location(id).unwrap_or_else(|e| {
+        self.reader.location(id).unwrap_or_else(|e| {
             self.error.borrow_mut().get_or_insert(e);
             None
         })
     }
 
     fn way_nodes(&self, id: i64) -> Option<Cow<'_, [i64]>> {
-        match self.batch.reader.ways(&[id]) {
+        match self.reader.ways(&[id]) {
             Ok(mut ways) => ways.pop().map(|way| Cow::Owned(way.nodes)),
             Err(e) => {
                 self.error.borrow_mut().get_or_insert(e);

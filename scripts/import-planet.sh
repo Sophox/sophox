@@ -84,7 +84,7 @@ preflight() {
   ram_gb=$(($(awk '/^MemTotal:/ {print $2}' /proc/meminfo) / 1000000))
   log "this machine: $(nproc) CPUs, $ram_gb GB RAM, $free_gb GB free in $SOPHOX_DATA"
   if [[ -z "$CUSTOM_PLANET" ]]; then
-    ((free_gb >= 2500)) || log "WARNING: the planet import needs about 2.5 TB free (3.2 TB at the peak); $free_gb GB are"
+    ((free_gb >= 2700)) || log "WARNING: the planet import needs about 2.7 TB free (3.4 TB at the peak); $free_gb GB are"
     ((ram_gb >= 100)) || log "WARNING: the planet index is tuned for 125 GB RAM; $ram_gb GB may be killed by the OOM killer (lower STXXL_MEMORY)"
   fi
 }

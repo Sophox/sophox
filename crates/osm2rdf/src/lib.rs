@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use anyhow::bail;
 use clap::{ArgAction, Parser, Subcommand, ValueEnum};
 
+pub mod export;
 pub mod geom;
 pub mod parser;
 pub mod rdf;
@@ -120,10 +121,20 @@ pub enum Command {
         output_dir: PathBuf,
     },
     /// Makes the state that `update` keeps current, from the PBF file the index was made from. The state has the
-    /// locations of all nodes and the nodes of ways and members of relations, but no tags, which QLever has.
+    /// locations of all nodes, the nodes of ways and the members of relations, and the tags and metadata of all
+    /// objects, which `export` needs; with `--no-tags` it has no tags, which QLever has.
     InitState(update::InitStateArgs),
-    /// Applies the minutely replication diffs to the state and to QLever, and keeps doing it as new diffs come.
+    /// Applies the minutely replication diffs to the state and to QLever, and keeps doing it as new diffs come. Only
+    /// one `update` runs on a state, and it must be the only user of the state's files.
     Update(update::UpdateArgs),
+    /// Applies the replication diffs to the state alone, until it is up to date, with no QLever: to bring a new state
+    /// to the present before an index is exported from it. Only for a state that no running index follows: it moves the
+    /// state past the point its index is at, which `update` then refuses.
+    CatchUp(update::CatchUpArgs),
+    /// Writes the whole index as Turtle from the state alone, with no PBF file: what `parse` writes for the same data,
+    /// and the marker that makes `update` go on with the next diff. The state must keep tags (the default of
+    /// `init-state`), and be up to date (see `catch-up`). The state's files are locked while it runs.
+    Export(export::ExportArgs),
 }
 
 /// The output that stands for stdout.

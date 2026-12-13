@@ -224,6 +224,12 @@ fn concat_expression(object: &str) -> Option<String> {
     })
 }
 
+/// The marker as a Turtle statement, to end a document that an index is made from: what an UPDATE of the batch `applied`
+/// leaves in the store (see [`Update::replace_marker`]), so that `update` goes on from the next diff.
+pub fn marker_statement(applied: Applied) -> String {
+    format!("\n{MARKER} \"{}\" .\n", format_applied(applied))
+}
+
 /// The query for the marker: none if the store has none.
 pub fn marker_query() -> String {
     let mut query = rdf::PREFIXES.join("\n");
@@ -482,6 +488,24 @@ mod tests {
     fn a_marker_without_the_sequence_is_refused() {
         let error = parse_marker("?m\n\"-7:12\"\n").unwrap_err();
         assert!(error.contains("import again"), "{error}");
+    }
+
+    #[test]
+    fn the_marker_of_a_document_is_the_marker_of_an_update() {
+        let applied = Applied {
+            id: -7,
+            revision: 3,
+            sequence: 30,
+        };
+        let statement = marker_statement(applied);
+        assert_eq!(statement, "\nosmroot: osmm:applied \"-7:3:30\" .\n");
+        let mut update = Update::default();
+        update.replace_marker(applied);
+        assert!(
+            update
+                .to_sparql()
+                .contains("osmroot: osmm:applied \"-7:3:30\" }")
+        );
     }
 
     #[test]

@@ -6,10 +6,12 @@
 //! In stream mode ([`Writer::start_stream`]) a single thread writes the statements in the order they come, as one
 //! Turtle document: the prefixes once at its start, every statement ending a line with ` .`, and the latest
 //! modification time once at its end. That is what a reader that parses in parallel blocks, such as QLever's, needs.
+//! [`Writer::start_export`] writes the same document with a trailer of the caller's.
 
 use std::fs::File;
 use std::io::{self, BufWriter, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -30,6 +32,9 @@ struct Job {
 }
 
 pub struct Writer {
+    /// For an export: whether the trailer may be written when the input ends. Without it, a document that ends because
+    /// its producer failed or panicked would end like a whole one.
+    complete: Option<Arc<AtomicBool>>,
     sender: SyncSender<Vec<Statement>>,
     cutter: Option<JoinHandle<()>>,
     writers: Vec<JoinHandle<io::Result<()>>>,
@@ -63,6 +68,7 @@ impl Writer {
             .collect();
 
         Self {
+            complete: None,
             sender,
             cutter: Some(cutter),
             writers,
@@ -76,9 +82,39 @@ impl Writer {
         let (sender, batches) = sync_channel::<Vec<Statement>>(8);
         let writer = thread::Builder::new()
             .name("stream_writer".into())
-            .spawn(move || write_stream(&batches, BufWriter::with_capacity(STREAM_BUFFER, out)))
+            .spawn(move || {
+                write_stream(&batches, BufWriter::with_capacity(STREAM_BUFFER, out), None)
+            })
             .unwrap();
         Self {
+            complete: None,
+            sender,
+            cutter: None,
+            writers: vec![writer],
+        }
+    }
+
+    /// As [`start_stream`](Self::start_stream), but the document always has the prefixes, even with no statements, and
+    /// ends with `trailer` instead of the latest modification time of the statements: a state knows the time of its
+    /// data, which the objects' times do not say. The trailer is written only by [`finish_complete`](Self::finish_complete):
+    /// a writer that is dropped or [`finish`](Self::finish)ed ends the document without it, so an export that failed
+    /// is not taken for a whole one.
+    pub fn start_export<W: io::Write + Send + 'static>(out: W, trailer: String) -> Self {
+        let (sender, batches) = sync_channel::<Vec<Statement>>(8);
+        let complete = Arc::new(AtomicBool::new(false));
+        let done = Arc::clone(&complete);
+        let writer = thread::Builder::new()
+            .name("stream_writer".into())
+            .spawn(move || {
+                write_stream(
+                    &batches,
+                    BufWriter::with_capacity(STREAM_BUFFER, out),
+                    Some((&trailer, &done)),
+                )
+            })
+            .unwrap();
+        Self {
+            complete: Some(complete),
             sender,
             cutter: None,
             writers: vec![writer],
@@ -90,6 +126,14 @@ impl Writer {
         self.sender
             .send(batch)
             .map_err(|_| io::Error::other("writing the output files has failed"))
+    }
+
+    /// As [`finish`](Self::finish), for an input that ended whole: an export's trailer is written.
+    pub fn finish_complete(self) -> io::Result<()> {
+        if let Some(complete) = &self.complete {
+            complete.store(true, Ordering::SeqCst);
+        }
+        self.finish()
     }
 
     /// Writes what is left, and returns the first error of any writer.
@@ -147,9 +191,13 @@ fn cut_files(batches: &Receiver<Vec<Statement>>, jobs: &SyncSender<Job>, max_fil
 fn write_stream<W: io::Write>(
     batches: &Receiver<Vec<Statement>>,
     mut out: BufWriter<W>,
+    export: Option<(&str, &AtomicBool)>,
 ) -> io::Result<()> {
     let mut last_timestamp = 0_i64;
-    let mut started = false;
+    let mut started = export.is_some();
+    if started {
+        out.write_all(rdf::file_header().as_bytes())?;
+    }
     // On an error, the receiver is dropped on return, which fails the senders' next `send`
     while let Ok(batch) = batches.recv() {
         if !started {
@@ -161,7 +209,12 @@ fn write_stream<W: io::Write>(
             write!(out, "{}:{}\n{}\n", s.elem, s.id, s.val)?;
         }
     }
-    if started && let Some(trailer) = rdf::date_modified_trailer(last_timestamp) {
+    let trailer = match export {
+        // An export whose producer did not finish ends without it
+        Some((trailer, complete)) => complete.load(Ordering::SeqCst).then(|| trailer.to_owned()),
+        None => rdf::date_modified_trailer(last_timestamp).filter(|_| started),
+    };
+    if let Some(trailer) = trailer {
         out.write_all(trailer.as_bytes())?;
     }
     out.flush()
@@ -326,6 +379,36 @@ mod tests {
         // The statements come in the order sent, each line ending a statement
         assert!(stream.find("osmnode:1\n").unwrap() < stream.find("osmnode:3\n").unwrap());
         assert!(stream.lines().all(|l| l.is_empty() || !l.ends_with(',')));
+    }
+
+    #[test]
+    fn an_export_has_its_trailer_only_if_it_finished_whole() {
+        let trailer = "\nosmroot: osmm:applied \"1:1:1\" .\n";
+        let write = |whole: bool| {
+            let out = Shared::default();
+            let writer = Writer::start_export(out.clone(), trailer.to_owned());
+            writer.send(vec![statement(1, 0)]).unwrap();
+            if whole {
+                writer.finish_complete().unwrap();
+            } else {
+                writer.finish().unwrap();
+            }
+            String::from_utf8(out.0.lock().unwrap().clone()).unwrap()
+        };
+        let (whole, cut) = (write(true), write(false));
+        assert!(whole.ends_with(trailer) && whole.starts_with(&rdf::file_header()));
+        assert!(!cut.contains("osmm:applied") && cut.contains("osmnode:1"));
+        // Dropped, as when a thread panics
+        let out = Shared::default();
+        let writer = Writer::start_export(out.clone(), trailer.to_owned());
+        writer.send(vec![statement(1, 0)]).unwrap();
+        drop(writer);
+        thread::sleep(std::time::Duration::from_millis(200));
+        assert!(
+            !String::from_utf8(out.0.lock().unwrap().clone())
+                .unwrap()
+                .contains("osmm:applied")
+        );
     }
 
     #[test]
