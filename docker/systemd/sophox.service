@@ -9,12 +9,15 @@ Type=oneshot
 RemainAfterExit=yes
 # scripts/install.sh installs this file with the paths of its REPO_DIR; edit them only if you move the repo.
 WorkingDirectory=/opt/sophox
-# `git pull` first if the server should follow the repo. `build` only rebuilds what changed (BuildKit cache).
+# `git pull` first if the server should follow the repo. `build --pull` only rebuilds what changed (BuildKit cache), and takes the newest base images (security fixes).
 # The updater (--profile updater) needs the state and the index that sophox-import.service makes, and that service
 # enables this one only after them.
 # A failed build (for instance a GUI that does not build) must not stop the services that are already built.
-ExecStartPre=-/usr/bin/docker compose --env-file docker/qlever.env --env-file docker/.env -f docker/compose.yml --profile updater build
+ExecStartPre=-/usr/bin/docker compose --env-file docker/qlever.env --env-file docker/.env -f docker/compose.yml --profile updater build --pull
 ExecStart=/usr/bin/docker compose --env-file docker/qlever.env --env-file docker/.env -f docker/compose.yml --profile updater up -d --remove-orphans
+# Each build leaves the previous images and cache, and a new QLever pin the old image. Anything a container uses stays.
+ExecStartPost=-/usr/bin/docker image prune -af --filter until=168h
+ExecStartPost=-/usr/bin/docker builder prune -f --filter until=168h
 ExecStop=/usr/bin/docker compose --env-file docker/qlever.env --env-file docker/.env -f docker/compose.yml --profile updater stop
 TimeoutStartSec=1h
 

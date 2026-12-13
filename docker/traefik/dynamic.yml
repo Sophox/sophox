@@ -8,7 +8,7 @@ http:
       rule: Host(`{{ env "SOPHOX_HOST" }}`) && Path(`/sparql`) && (Method(`GET`) || Method(`POST`) || Method(`OPTIONS`))
       entryPoints: [https]
       service: sparql-proxy
-      middlewares: [security-headers, sparql-inflight]
+      middlewares: [security-headers, sparql-ratelimit, sparql-inflight]
       priority: 20
       tls: {}
     gui:
@@ -20,13 +20,26 @@ http:
       tls: {}
 
   middlewares:
-    sparql-inflight:
-      # At most 10 requests in flight per client address, so one client cannot fill the proxy and QLever queue.
-      inFlightReq:
-        amount: 10
+    sparql-ratelimit:
+      # Per client address: 5 requests a second on average, bursts of up to 50. An IPv6 client is its /64, which one
+      # subscriber can use whole.
+      rateLimit:
+        average: 5
+        period: 1s
+        burst: 50
         sourceCriterion:
           ipStrategy:
             depth: 0
+            ipv6Subnet: 64
+    sparql-inflight:
+      # At most 4 requests in flight per client (QLever runs 8 queries at once, so one client cannot take all slots
+      # and fill the proxy's queue). An IPv6 client is its /64.
+      inFlightReq:
+        amount: 4
+        sourceCriterion:
+          ipStrategy:
+            depth: 0
+            ipv6Subnet: 64
     security-headers:
       headers:
         stsSeconds: 31536000

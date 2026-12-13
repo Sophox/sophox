@@ -166,6 +166,10 @@ build_index() {
 
 # --- e. start the stack and check it --------------------------------------------------------------------------------
 start_stack() {
+  # Traefik runs as the sophox user and keeps its certificates here (install.sh makes it; this is for a hand-made setup)
+  mkdir -p "$SOPHOX_DATA/acme"
+  chown "$SUID:$SGID" "$SOPHOX_DATA/acme"
+  chmod 700 "$SOPHOX_DATA/acme"
   systemctl enable --now sophox.service
   local deadline=$((SECONDS + QLEVER_WAIT_MINUTES * 60)) health="" status="" cid
   log "waiting for QLever to load the index (up to $QLEVER_WAIT_MINUTES min)"
