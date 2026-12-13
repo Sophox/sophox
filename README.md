@@ -25,17 +25,18 @@ journalctl -fu sophox-import
 | Step | Time (measured on the production server) |
 |---|---|
 | Download the planet (96 GB) | 20-60 min |
-| Updater state (`osm2rdf init-state`) | about 35 min |
-| QLever index build (streamed conversion) | about 4 h |
+| Updater state with tags (`osm2rdf init-state`) | about 42 min (estimate: 35 min measured for a state without tags, plus the 22% that tags add on Massachusetts); about 330 GB (estimate; 186 GB without tags) |
+| Catching the state up to the present (`osm2rdf catch-up`) | depends on the planet's age; not measured (the updater applied diffs about 40 times real time) |
+| QLever index build from the state (streamed) | about 4 h (measured for the same stream made from the planet file; not yet measured from the state) |
 | Start, health check, test query through Traefik | minutes |
-| The updater catches up from the planet's date | about 40 times real time |
+| The updater closes the gap since the catch-up, until the data is within 30 minutes of now | minutes to an hour |
 
-When it prints `import complete`, `https://sophox.org/` is up. If a step fails, the journal says which; fix the cause and run `systemctl start sophox-import`: finished steps are skipped.
+When it prints `import complete`, `https://sophox.org/` is up and its data is current. If a step fails, the journal says which; fix the cause and run `systemctl start sophox-import`: finished steps are skipped.
 
 ## What runs afterwards
 
 - **Minutely updates.** The `osm2rdf-update` container applies each OSM diff to QLever.
-- **Weekly index compaction.** QLever keeps updates in a delta that every query has to merge in, and the delta grows by the minute. `sophox-rebuild-index.timer` runs `scripts/rebuild-index.sh` on Sundays, which has QLever fold the delta into its main index in-process: no downtime and no re-import. It needs free disk for a second copy of the index.
+- **Monthly new index.** QLever keeps updates in a delta that every query has to merge in, and the delta grows by the minute. `sophox-reindex.timer` runs `scripts/reindex.sh` on the first Sunday of the month at 03:00 UTC (Saturday night in US Eastern): it stops the updater, makes a new index from the updater's state while the old QLever goes on answering (from data that is a few hours old by the end), then restarts QLever on the new index. The only outage is that restart, a few minutes (an estimate, not measured). It needs the disk of the live index, the state and the build's peak: about 2 TB for the planet (estimate), and takes 4-6 hours (estimate). QLever's own in-process rebuild crashes at planet scale ([ad-freiburg/qlever#4178](https://github.com/ad-freiburg/qlever/issues/4178)), so it is not used.
 - **Security.** Unattended security updates; Docker's minor and patch releases install automatically (`live-restore` keeps the containers running); a new major version of Docker is installed on purpose, see `/etc/apt/preferences.d/sophox-docker`. Traefik runs as the unprivileged `sophox` user. Only Traefik publishes ports (80 and 443). Other users' processes are hidden (`/proc` with `hidepid=2`, group `procview`): the user who ran the installer with `sudo` is in the group and sees everything after logging in again; add other administrators with `usermod -aG procview NAME`, as the QLever token is on a command line.
 
 ## Day 2
@@ -46,7 +47,7 @@ As root:
 cd /opt/sophox
 docker compose --env-file docker/qlever.env --env-file docker/.env -f docker/compose.yml --profile updater ps
 docker compose --env-file docker/qlever.env --env-file docker/.env -f docker/compose.yml --profile updater logs -f osm2rdf-update
-journalctl -u sophox-rebuild-index          # the weekly rebuild
+journalctl -u sophox-reindex          # the monthly new index
 ```
 
 To upgrade, as root: run the install command again, with the same host and e-mail (it updates the repo, the units and the host settings, and keeps `.env` and the running stack), then `cd /opt/sophox && docker compose --env-file docker/qlever.env --env-file docker/.env -f docker/compose.yml --profile updater build --pull && systemctl restart sophox.service`. The build rebuilds the images whose inputs changed and takes newer base images; restarting the unit runs `docker compose build` again (cached, and a failed build does not stop the services that are built), then `docker compose up -d`. The same happens at each boot. A new QLever image (`docker/qlever.env`) may need a new index.
