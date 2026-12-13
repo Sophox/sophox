@@ -264,6 +264,25 @@ else
 fi
 docker rm -f "$NET-stream-files" "$NET-stream-index" >/dev/null
 
+# `build-index.sh --from-state` indexes `osm2rdf export` of a state with tags: the triples of the PBF's index, but for the time
+# of the data (that of the state's position, not of the newest object) and the marker of that position
+mkdir -p "$WORK/stream-state-index"
+"$OSM2RDF" init-state --state-dir "$WORK/stream-state" --replication-url "$WORK/basic-replication" --sequence 1 "$PBF" >/dev/null
+QUIET=1 STXXL_MEMORY=1G PARSER_BUFFER_SIZE=10M TRIPLES_PER_BATCH=100000 OSM2RDF_IMAGE=sophox/osm2rdf:e2e \
+  "$ROOT/scripts/build-index.sh" --from-state "$WORK/stream-state" "$WORK/stream-state-index"
+start_qlever stream-state-index "$((PORT + 2))"
+wait_for "$NEW_URL"
+triples "$NEW_URL" >"$WORK/state.nt"
+if [[ -s "$WORK/files.nt" ]] && diff -u <(grep -v 'dateModified' "$WORK/files.nt") <(grep -v 'dateModified' "$WORK/state.nt"); then
+  echo "ok   stream: the index exported from the state has the triples of the files' (but the time of the data)"
+else
+  echo "FAIL stream: the index exported from the state differs from the files'"; FAILED=1
+fi
+state_marker="$(curl -sf -H 'Accept: text/tab-separated-values' \
+  --data-urlencode "query=SELECT ?m WHERE { <https://www.openstreetmap.org> $MARKER_IRI ?m }" "$NEW_URL" | tail -n +2)"
+if [[ "$state_marker" =~ ^\"-?[0-9]+:[0-9]+:[0-9]+\"$ ]]; then echo "ok   stream: the exported index has the marker $state_marker"; else echo "FAIL stream: marker '$state_marker'"; FAILED=1; fi
+docker rm -f "$NET-stream-state-index" >/dev/null
+
 # A parse that fails (an input that is not a PBF) must fail the build and leave no index
 mkdir -p "$WORK/stream-bad"
 echo "not a pbf" >"$WORK/bad.osm.pbf"

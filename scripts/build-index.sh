@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the QLever index `sophox` with qlever-index, from the QLever image pinned in docker/qlever.env, in one of two ways:
+# Builds the QLever index `sophox` with qlever-index, from the QLever image pinned in docker/qlever.env, in one of three ways:
 #
 #   From files: the *.ttl.gz files that `osm2rdf parse PBF TTL_DIR` wrote.
 #     Usage: scripts/build-index.sh TTL_DIR INDEX_DIR
@@ -20,6 +20,15 @@
 #     start while containers with it exist (a build may be running; after a kill, `docker rm -f` them).
 #     The logs are sophox.index-log.txt and sophox.parse-log.txt in INDEX_DIR.
 #
+#   Streaming from the updater's state, with no PBF file: `osm2rdf export` writes the same stream from a state that keeps
+#   tags (docs/planet-import.md, "Index from the state"), which must be up to date (`osm2rdf catch-up`). Everything above
+#   about the stream holds; the export's log is sophox.parse-log.txt too.
+#     Usage: scripts/build-index.sh --from-state STATE_DIR [EXPORT_FLAGS...] INDEX_DIR
+#       EXPORT_FLAGS the conversion flags of `osm2rdf export` (the same as of `parse`, and as the updater is given), and
+#                    --workers n. The state is mounted read-write: osmflow-state takes its file locks for writing, so
+#                    no `osm2rdf update` or `catch-up` can run on it meanwhile (stop the updater first), and the
+#                    state's files must be writable for RUN_USER. The export changes nothing in the state.
+#
 # Settings, overridable through the environment (defaults are for the 125 GB / 24 CPU server; see docs/planet-import.md):
 #   STXXL_MEMORY=60G           memory for sorting (--stxxl-memory)
 #   PARSER_BUFFER_SIZE=100M    must hold the biggest single triple, i.e. the biggest polygon (--parser-buffer-size)
@@ -29,8 +38,9 @@
 #   RUN_USER=UID:GID           the user of the containers (default: yours); the files they write are then that user's.
 #                              Run as root, the script's own files in INDEX_DIR are root's: chown them afterwards
 #   DOCKER_RUN_OPTS=           extra options for every `docker run` here, both containers in streaming mode, split at
-#                              spaces: e.g. "--label job=index --cpus 20 --memory 100g"
-#   OSM2RDF_IMAGE=sophox/osm2rdf:local   the image of `osm2rdf parse` (streaming mode)
+#                              spaces: e.g. "--label job=index --cpus 20 --memory 100g". A limit is per container, so
+#                              --memory caps qlever-index and, separately, parse or export
+#   OSM2RDF_IMAGE=sophox/osm2rdf:local   the image of `osm2rdf parse` and `export` (streaming modes)
 #   NODE_CACHE_DIR=            where parse keeps its node locations (streaming mode): about 55 GB for the planet.
 #                              Default: a directory in INDEX_DIR. Its file osm2rdf-nodes.cache is deleted at the end, also in
 #                              a directory you name (parse never reuses a loaded store)
@@ -46,13 +56,13 @@ usage() {
   exit 2
 }
 
-STREAM=""
-if [[ "${1:-}" == "--from-pbf" ]]; then
+STREAM="" STATE_ARG=""
+if [[ "${1:-}" == "--from-pbf" || "${1:-}" == "--from-state" ]]; then
   STREAM=1
   [[ $# -ge 3 ]] || usage
-  PBF_ARG="$2"
+  if [[ "$1" == "--from-state" ]]; then STATE_ARG="$2"; else PBF_ARG="$2"; fi
   INDEX_ARG="${*: -1}"
-  PARSE_FLAGS=("${@:3:$#-3}") # may be empty: expanded as ${PARSE_FLAGS[@]+${PARSE_FLAGS[@]+"${PARSE_FLAGS[@]}"}}, for bash before 4.4
+  PARSE_FLAGS=("${@:3:$#-3}") # may be empty: expanded as ${PARSE_FLAGS[@]+"${PARSE_FLAGS[@]}"}, for bash before 4.4
 elif [[ $# -eq 2 && "$1" != -* ]]; then
   TTL_ARG="$1"
   INDEX_ARG="$2"
@@ -119,7 +129,7 @@ if [[ -z "$STREAM" ]]; then
   exit 0
 fi
 
-# ---- Streaming: osm2rdf parse | qlever-index, through a FIFO that both containers have mounted -----------------------
+# ---- Streaming: osm2rdf parse (or export) | qlever-index, through a FIFO that both containers have mounted -----------------------
 #
 # Why a FIFO in a mounted directory, not `docker run -i` and a shell pipe: the data would then pass through two docker
 # clients. Why it cannot deadlock: there is one input, and each side opens it at its start. A side that opens it waits
@@ -130,9 +140,16 @@ fi
 # (they have --rm and are labelled), and INDEX_DIR/sophox.BUILD-FAILED, written at the start and removed only after a
 # verified success, says the build did not complete. A parse that died while QLever lived would let it finish an index
 # of partial data: that index is never good. Clean up with `docker rm -f $(docker ps -aq --filter label=sophox-index-dir=INDEX_DIR)`.
-[[ -f "$PBF_ARG" ]] || { echo "No such file: $PBF_ARG" >&2; exit 1; }
-PBF_DIR="$(cd "$(dirname "$PBF_ARG")" && pwd)"
-PBF_NAME="$(basename "$PBF_ARG")"
+if [[ -n "$STATE_ARG" ]]; then
+  [[ -d "$STATE_ARG" ]] || { echo "No such directory: $STATE_ARG" >&2; exit 1; }
+  STATE_DIR="$(cd "$STATE_ARG" && pwd)"
+  SOURCE_NAME="the state $STATE_DIR"
+else
+  [[ -f "$PBF_ARG" ]] || { echo "No such file: $PBF_ARG" >&2; exit 1; }
+  PBF_DIR="$(cd "$(dirname "$PBF_ARG")" && pwd)"
+  PBF_NAME="$(basename "$PBF_ARG")"
+  SOURCE_NAME="$PBF_NAME"
+fi
 
 LABEL="sophox-index-dir=$INDEX_DIR"
 OLD="$(docker ps -a --filter "label=$LABEL" --format '{{.ID}} {{.Names}} ({{.Status}})')"
@@ -183,15 +200,20 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 cmd="$(qlever_command " -f /stream/ttl.fifo -F ttl -p true")"
-echo "Converting $PBF_NAME and indexing the stream into $INDEX_DIR (logs: sophox.parse-log.txt, sophox.index-log.txt)"
+echo "Converting $SOURCE_NAME and indexing the stream into $INDEX_DIR (logs: sophox.parse-log.txt, sophox.index-log.txt)"
 
 # `sh` opens the FIFO as stdout, then becomes osm2rdf: a write error (the reader is gone) fails it, and its exit status is the container's.
 # Each side is a subshell whose status is its pipeline's (pipefail), so that the log tails are written before it ends.
+if [[ -n "$STATE_ARG" ]]; then
+  PRODUCER=(-v "$STATE_DIR:/state" --entrypoint sh "$OSM2RDF_IMAGE" -c 'exec osm2rdf export "$@" > /stream/ttl.fifo' sh
+    --state-dir /state ${PARSE_FLAGS[@]+"${PARSE_FLAGS[@]}"} -)
+else
+  PRODUCER=(-v "$PBF_DIR:/planet:ro" -v "$NODE_CACHE_DIR:/cache" --entrypoint sh "$OSM2RDF_IMAGE" -c 'exec osm2rdf parse "$@" > /stream/ttl.fifo' sh
+    --node-cache /cache/osm2rdf-nodes.cache ${PARSE_FLAGS[@]+"${PARSE_FLAGS[@]}"} "/planet/$PBF_NAME" -)
+fi
 (
   docker run --rm --name "$RUN-parse" --label "$LABEL" -u "$RUN_USER" ${EXTRA_OPTS[@]+"${EXTRA_OPTS[@]}"} \
-    -v "$PBF_DIR:/planet:ro" -v "$FIFO_DIR:/stream" -v "$NODE_CACHE_DIR:/cache" \
-    --entrypoint sh "$OSM2RDF_IMAGE" -c 'exec osm2rdf parse "$@" > /stream/ttl.fifo' sh \
-    --node-cache /cache/osm2rdf-nodes.cache ${PARSE_FLAGS[@]+"${PARSE_FLAGS[@]}"} "/planet/$PBF_NAME" - \
+    -v "$FIFO_DIR:/stream" "${PRODUCER[@]}" \
     2>&1 | tee "$INDEX_DIR/sophox.parse-log.txt" >&2
 ) &
 PARSE_PID=$!
@@ -225,7 +247,7 @@ PARSE_PID="" QLEVER_PID=""
 echo "osm2rdf parse exit status: $PARSE_RC; qlever-index exit status: $QLEVER_RC"
 
 if ((PARSE_RC != 0 || QLEVER_RC != 0)) || [[ ! -s "$INDEX_DIR/sophox.index.pso" ]]; then
-  mark_failed "osm2rdf parse exit status $PARSE_RC, qlever-index exit status $QLEVER_RC (a status after a stop is that of the stop)"
+  mark_failed "osm2rdf parse/export exit status $PARSE_RC, qlever-index exit status $QLEVER_RC (a status after a stop is that of the stop)"
   exit 1
 fi
 OK=1
