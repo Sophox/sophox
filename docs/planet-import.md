@@ -3,7 +3,7 @@
 **`scripts/install.sh` does all of this.** On a freshly installed Ubuntu 24.04+ or Debian 12/13 server, one command as root sets up the host and starts the import (see the [README](../README.md)):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Sophox/sophox/main/scripts/install.sh | bash -s -- sophox.org admin@example.org
+curl -fsSL https://raw.githubusercontent.com/Sophox/sophox/main/scripts/install.sh | bash -s -- sophox.org admin@sophox.org
 ```
 
 This page is the reference for what the scripts do, and for doing it by hand. Server: 24 CPUs, 125 GB RAM, 3.5 TB disk, Docker 29 with Compose v5.
@@ -13,16 +13,18 @@ This page is the reference for what the scripts do, and for doing it by hand. Se
 `scripts/install.sh HOST EMAIL` (root, safe to run again):
 
 - installs Docker Engine, Buildx and Compose from Docker's apt repository and holds them at their version (`apt-mark hold`: upgrade Docker on purpose only), with log rotation in `/etc/docker/daemon.json`; installs `ufw` (ssh, 80, 443), `unattended-upgrades`, `smartmontools` and `rasdaemon`;
-- turns off ssh passwords (`/etc/ssh/sshd_config.d/10-sophox.conf`) only if some `authorized_keys` has a key, so it cannot lock you out;
-- mounts `/proc` with `hidepid=2` (see [Access token](#access-token); `systemd-logind` is put in the group that may still see all processes);
-- makes the system user `sophox` (in group `docker`), which owns the repo (`REPO_DIR`, default `/opt/sophox`) and the data (`SOPHOX_DATA`, default `/srv/sophox`), clones the repo and the `wikidata-query-gui` submodule, writes `docker/.env` (host, e-mail, a fresh `QLEVER_ACCESS_TOKEN`, paths, the user's UID/GID; never overwritten) and installs the systemd units from `docker/systemd/`;
+- turns off ssh passwords (`/etc/ssh/sshd_config.d/10-sophox.conf`) only if the account that runs it (root, or the `sudo` user) has a key in its `authorized_keys`, so it cannot lock you out; otherwise it warns, naming the accounts that do have keys. `ufw` allows the ports `sshd` listens on (22 by default), 80 and 443;
+- mounts `/proc` with `hidepid=2,gid=procview` and puts `systemd-logind`, `polkit` and the user who ran `sudo` in group `procview` (see [Access token](#access-token)); root sees all processes anyway;
+- makes the system user `sophox` (UID from 1200, never 999, which is the QLever image's own user; not in the `docker` group), which owns the data (`SOPHOX_DATA`, default `/srv/sophox`): QLever and the updater run as it. Root runs docker and the import, and owns the repo, which it clones with the `wikidata-query-gui` submodule into `REPO_DIR` (default `/opt/sophox`). It writes `docker/.env` (host, e-mail, a fresh `QLEVER_ACCESS_TOKEN`, paths, the user's UID/GID; mode 600, root's, never overwritten) and installs the systemd units from `docker/systemd/`. On a second run it refuses a different `SOPHOX_DATA` or `REPO_DIR` than the installed ones, and does not update the repo while the import runs;
 - starts `sophox-import.service`.
 
 Docker publishes container ports past `ufw`, so the stack must publish nothing but Traefik, as `docker/compose.yml` does. Everything the server runs is built from this repo and its `wikidata-query-gui` submodule; the only secret is the QLever access token in `docker/.env`.
 
 `scripts/import-planet.sh`, run by `sophox-import.service` (survives logout; starts again at boot until the import is complete; no automatic restart on failure), does steps 1 to 6 below. Each step writes `$SOPHOX_DATA/import/<step>.done` and is skipped when that exists; at the end it writes `$SOPHOX_DATA/import/complete`. Follow it with `journalctl -fu sophox-import`; after a failure fix the cause and `systemctl start sophox-import`. Steps, in order: `images`, `download`, `init-state`, `index`, `start`, `timer`, `cleanup`. Settings (the environment of `install.sh`, kept in `/etc/sophox/import.env`): `PLANET_URL`, `PLANET_FILE` (a local file instead of the download; never deleted), `STXXL_MEMORY` (default `12G`), `EXTRA_PARSE_FLAGS`, `QLEVER_WAIT_MINUTES` (45).
 
-Doing it by hand, as the user `sophox`:
+Settings in `/etc/sophox/import.env` are merged: a run of `install.sh` with some of them in its environment sets those and keeps the others. A planet file already on the disk can be used with `PLANET_FILE`. The import warns (does not stop) when `SOPHOX_DATA` has less than 2.5 TB free or the machine less than 100 GB RAM, unless `PLANET_URL` or `PLANET_FILE` is set.
+
+Doing it by hand, as root (the containers of the index and the state run as `sophox`, `-u SOPHOX_UID:SOPHOX_GID`, which `scripts/build-index.sh` takes as `RUN_USER`):
 
 ```bash
 export SOPHOX_DATA=/srv/sophox                    # index/ and state/ are used by the stack; the rest is scratch space
@@ -36,15 +38,16 @@ mkdir -p $SOPHOX_DATA/{planet,cache,index,state}
 |---|---|---|
 | Planet PBF | 96 GB, downloads in 20-60 min | planet-261130.osm.pbf |
 | Node cache of `parse` (`--node-store paged`) | 55 GB, deleted after | `osm2rdf parse --help` |
-| `parse` time | about 2-2.5 h | us-west (2.7 GB) converts in 124 s with geometries (56 s without); the planet is 35 times bigger |
-| Triples | about 30 billion | 0.29 M triples per MB of PBF (New York City), plus 2 per way and relation with a geometry |
-| Index | allow 1.5 TB | 0.5 TB without geometries; New York City: 16 bytes per triple. Freiburg's planet index with geometries is 1.5-2.5 TB |
-| Index build time | 6-20 h | Freiburg measured 20 h for 100 B triples on a 16-core machine. New York City: 24 s |
-| Index build RAM | about 60 GB for sorting plus about 1.5 GB per thread | `STXXL_MEMORY=60G`, 10 M triples per batch, 24 threads |
+| `parse` time | measured 45 min without geometries, 1 h 49 min with (into QLever) | this server, below; estimate was 2-2.5 h from | us-west (2.7 GB) converting in 124 s with geometries (56 s without) |
+| `init-state` and its state | measured 34-35 min; 186 GB | this server, below |
+| Triples | measured 15.0 B without geometries, 17.5 B with (1.26 B geometries) | this server, below |
+| Index | measured 503 GB with geometries (241 GB without); the index directory peaks at 1.07 TB during the build | this server, below; allow 1.5 TB |
+| Index build time | measured 4 h 3 min with geometries (2 h 13 min without) | the planet of 2026-12-07 on this server, see below; Freiburg measured 20 h for 100 B triples on a 16-core machine |
+| Index build RAM | measured peak 75 GiB (with geometries) | `STXXL_MEMORY=12G`, 12 threads; the peak is the vocabulary merge, see step 4 |
 | Temporary disk during the index build | about as much as the index | |
 | Weekly rebuild | about 20 min per 10 B triples, so about 1 h; needs free space for a second index | docs.qlever.dev/rebuild-index |
 
-Disk, worst case: PBF 96 GB + node cache 55 GB + updater state about 100 GB + index 1.5 TB + temporary files of the index build 1.5 TB = about 3.3 of the 3.5 TB, which is tight; the measured planet index (503 GB, 1.07 TB in the index directory at the peak) is far below this worst case. (I could not verify that `qlever-index` can put its temporary files on another volume; they are named after the index and written next to it, so plan for one volume.) After the import the PBF and the node cache are deleted (step 6). The weekly rebuild needs free space for a second index; `scripts/rebuild-index.sh` refuses to start with less than 1.25 times the index free.
+Disk, worst case: PBF 96 GB + node cache 55 GB + updater state 186 GB + index 1.5 TB + temporary files of the index build 1.5 TB = about 3.3 of the 3.5 TB, which is tight; the measured planet index (503 GB, 1.07 TB in the index directory at the peak) is far below this worst case. (I could not verify that `qlever-index` can put its temporary files on another volume; they are named after the index and written next to it, so plan for one volume.) After the import the PBF and the node cache are deleted (step 6). The weekly rebuild needs free space for a second index; `scripts/rebuild-index.sh` refuses to start with less than 1.25 times the index free.
 
 Measured on this server on 2026-12-11, planet of 2026-12-07, without geometries (`--skip-geometry --add-rel-loc`): `parse` 45 min with 12 workers, 15.0 B triples in 98 files of 44 GB; `init-state` 35 min (20 min with the faster import of nyurik/osmflow#86, once released), a 186 GB state; index build 2 h 13 min with a peak of 54 GiB of memory, index 241 GB.
 
@@ -207,7 +210,7 @@ The script waits up to 15 minutes (`WAIT_SECONDS`) for QLever to answer, so a ti
 
 ## Access token
 
-`QLEVER_ACCESS_TOKEN` in `docker/.env` (mode 600) gates updates and admin commands. `osm2rdf update` and the rebuild script read it from the environment. `qlever-server`, however, only accepts it as `-a TOKEN`, so it is in that process's command line: visible in `docker inspect qlever` and, via `/proc`, to every local user on the host. QLever itself is not published, and the public proxy refuses updates and admin commands, so the exposure is to people with a shell on the server. Mount `/proc` with `hidepid=2` (`/etc/fstab`: `proc /proc proc defaults,hidepid=2 0 0`, then `mount -o remount /proc`) and keep the `docker` group to administrators.
+`QLEVER_ACCESS_TOKEN` in `docker/.env` (mode 600) gates updates and admin commands. `osm2rdf update` and the rebuild script read it from the environment. `qlever-server`, however, only accepts it as `-a TOKEN`, so it is in that process's command line: visible in `docker inspect qlever` and, via `/proc`, to every local user on the host. QLever itself is not published, and the public proxy refuses updates and admin commands, so the exposure is to people with a shell on the server. `scripts/install.sh` mounts `/proc` with `hidepid=2,gid=procview` (`/etc/fstab`: `proc /proc proc defaults,hidepid=2,gid=<GID of procview> 0 0`, applied with `mount -o remount,hidepid=2,gid=<GID> /proc`): other users' processes are hidden from everyone not in the group `procview`. Root sees everything; `systemd-logind` and `polkit` run with `SupplementaryGroups=procview` (drop-ins in `/etc/systemd/system/*.service.d/procview.conf`), which they need; and the user who ran the installer with `sudo` is added to `procview`, so after logging in again an administrator sees all processes. Add other administrators with `usermod -aG procview NAME`. Keep the `docker` group (root-equivalent anyway) to administrators; the `sophox` user is not in it.
 
 
 ## If something goes wrong

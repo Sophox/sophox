@@ -11,7 +11,7 @@ Sophox is the whole of OpenStreetMap as RDF triples, queryable with SPARQL. The 
 **2. Run one command, as root:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Sophox/sophox/main/scripts/install.sh | bash -s -- sophox.org admin@example.org
+curl -fsSL https://raw.githubusercontent.com/Sophox/sophox/main/scripts/install.sh | bash -s -- sophox.org admin@sophox.org
 ```
 
 (Host name, then the Let's Encrypt e-mail.) That is all. The script sets up the server (Docker, firewall, automatic security updates, ssh keys only, disk and memory monitoring), clones this repo to `/opt/sophox`, makes `docker/.env` with a fresh access token, and starts `sophox-import.service`, which survives logout and reboots. You can log out.
@@ -36,9 +36,11 @@ When it prints `import complete`, `https://sophox.org/` is up. If a step fails, 
 
 - **Minutely updates.** The `osm2rdf-update` container applies each OSM diff to QLever.
 - **Weekly index compaction.** QLever keeps updates in a delta that every query has to merge in, and the delta grows by the minute. `sophox-rebuild-index.timer` runs `scripts/rebuild-index.sh` on Sundays, which has QLever fold the delta into its main index in-process: no downtime and no re-import. It needs free disk for a second copy of the index.
-- **Security.** Unattended security updates; Docker is held at its version and upgraded on purpose. Only Traefik publishes ports (80 and 443).
+- **Security.** Unattended security updates; Docker is held at its version and upgraded on purpose. Only Traefik publishes ports (80 and 443). Other users' processes are hidden (`/proc` with `hidepid=2`, group `procview`): the user who ran the installer with `sudo` is in the group and sees everything after logging in again; add other administrators with `usermod -aG procview NAME`, as the QLever token is on a command line.
 
 ## Day 2
+
+As root:
 
 ```bash
 cd /opt/sophox
@@ -47,7 +49,7 @@ docker compose --env-file docker/qlever.env --env-file docker/.env -f docker/com
 journalctl -u sophox-rebuild-index          # the weekly rebuild
 ```
 
-To upgrade: `git pull` in `/opt/sophox` (as user `sophox`, `runuser -u sophox -- git pull`), then `systemctl restart sophox.service`, which rebuilds what changed and restarts the stack. A new QLever image (`docker/qlever.env`) may need a new index.
+To upgrade, as root: `git -C /opt/sophox pull && git -C /opt/sophox submodule update --init wikidata-query-gui && systemctl restart sophox.service`. Restarting that unit runs `docker compose build` first (it rebuilds the images whose inputs changed, and a failed build does not stop the services that are built), then `docker compose up -d`. The same happens at each boot. A new QLever image (`docker/qlever.env`) may need a new index.
 
 Settings are in `docker/.env` (see `docker/.env.example`). Details, measured numbers, troubleshooting and the manual procedure: [docs/planet-import.md](docs/planet-import.md).
 
