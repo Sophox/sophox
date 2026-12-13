@@ -16,6 +16,36 @@ updates:
         patterns:
           - "*"
 
+  # Base images of docker/rust.Dockerfile and docker/gui.Dockerfile
+  - package-ecosystem: docker
+    directory: "/docker"
+    schedule:
+      interval: weekly
+    groups:
+      all-docker-version-updates:
+        applies-to: version-updates
+        patterns:
+          - "*"
+      all-docker-security-updates:
+        applies-to: security-updates
+        patterns:
+          - "*"
+
+  # The pinned Traefik image in docker/compose.yml
+  - package-ecosystem: docker-compose
+    directory: "/docker"
+    schedule:
+      interval: weekly
+    groups:
+      all-compose-version-updates:
+        applies-to: version-updates
+        patterns:
+          - "*"
+      all-compose-security-updates:
+        applies-to: security-updates
+        patterns:
+          - "*"
+
   # Update Rust dependencies
   - package-ecosystem: cargo
     directory: "/"
