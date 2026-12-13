@@ -424,7 +424,7 @@ pub fn parse(args: Args) -> anyhow::Result<Stats> {
 
 /// A handle on the process's stdout without the line buffering of `std::io::Stdout`, which the big writes of the
 /// stream do not need. Nothing else may write to stdout while it is in use.
-fn stdout_stream() -> anyhow::Result<impl io::Write + Send + 'static> {
+pub(crate) fn stdout_stream() -> anyhow::Result<impl io::Write + Send + 'static> {
     #[cfg(unix)]
     {
         use std::os::fd::AsFd as _;

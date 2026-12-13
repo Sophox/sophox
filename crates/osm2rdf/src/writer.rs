@@ -6,6 +6,7 @@
 //! In stream mode ([`Writer::start_stream`]) a single thread writes the statements in the order they come, as one
 //! Turtle document: the prefixes once at its start, every statement ending a line with ` .`, and the latest
 //! modification time once at its end. That is what a reader that parses in parallel blocks, such as QLever's, needs.
+//! [`Writer::start_export`] writes the same document with a trailer of the caller's.
 
 use std::fs::File;
 use std::io::{self, BufWriter, Write as _};
@@ -76,7 +77,31 @@ impl Writer {
         let (sender, batches) = sync_channel::<Vec<Statement>>(8);
         let writer = thread::Builder::new()
             .name("stream_writer".into())
-            .spawn(move || write_stream(&batches, BufWriter::with_capacity(STREAM_BUFFER, out)))
+            .spawn(move || {
+                write_stream(&batches, BufWriter::with_capacity(STREAM_BUFFER, out), None)
+            })
+            .unwrap();
+        Self {
+            sender,
+            cutter: None,
+            writers: vec![writer],
+        }
+    }
+
+    /// As [`start_stream`](Self::start_stream), but the document always has the prefixes, even with no statements, and
+    /// ends with `trailer` instead of the latest modification time of the statements: a state knows the time of its
+    /// data, which the objects' times do not say.
+    pub fn start_export<W: io::Write + Send + 'static>(out: W, trailer: String) -> Self {
+        let (sender, batches) = sync_channel::<Vec<Statement>>(8);
+        let writer = thread::Builder::new()
+            .name("stream_writer".into())
+            .spawn(move || {
+                write_stream(
+                    &batches,
+                    BufWriter::with_capacity(STREAM_BUFFER, out),
+                    Some(&trailer),
+                )
+            })
             .unwrap();
         Self {
             sender,
@@ -147,9 +172,13 @@ fn cut_files(batches: &Receiver<Vec<Statement>>, jobs: &SyncSender<Job>, max_fil
 fn write_stream<W: io::Write>(
     batches: &Receiver<Vec<Statement>>,
     mut out: BufWriter<W>,
+    trailer: Option<&str>,
 ) -> io::Result<()> {
     let mut last_timestamp = 0_i64;
-    let mut started = false;
+    let mut started = trailer.is_some();
+    if started {
+        out.write_all(rdf::file_header().as_bytes())?;
+    }
     // On an error, the receiver is dropped on return, which fails the senders' next `send`
     while let Ok(batch) = batches.recv() {
         if !started {
@@ -161,7 +190,10 @@ fn write_stream<W: io::Write>(
             write!(out, "{}:{}\n{}\n", s.elem, s.id, s.val)?;
         }
     }
-    if started && let Some(trailer) = rdf::date_modified_trailer(last_timestamp) {
+    let trailer = trailer
+        .map(str::to_owned)
+        .or_else(|| rdf::date_modified_trailer(last_timestamp).filter(|_| started));
+    if let Some(trailer) = trailer {
         out.write_all(trailer.as_bytes())?;
     }
     out.flush()
