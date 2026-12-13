@@ -69,7 +69,7 @@ req = urllib.request.Request("http://localhost:7001/", data=b"update=INSERT+DATA
     "Content-Type": "application/x-www-form-urlencoded"})
 d = json.load(urllib.request.urlopen(req))["operations"][0]["delta-triples"]["after"]
 print(d["inserted"], d["deleted"])'
-# Starts the rebuild and waits for the answer (no timeout). Prints the response; exits 1 on an HTTP error.
+# Starts the rebuild and waits for the answer (no timeout). Prints the response; exits 3 on an HTTP error (QLever answered: the rebuild is over and failed).
 REBUILD_PY='
 import os, sys, urllib.error, urllib.request
 req = urllib.request.Request("http://localhost:7001/", data=b"cmd=rebuild-index", headers={
@@ -79,7 +79,7 @@ try:
     print(" ".join(urllib.request.urlopen(req).read().decode().split()))
 except urllib.error.HTTPError as e:
     print("HTTP %d: %s" % (e.code, e.read().decode()[:500]))
-    sys.exit(1)'
+    sys.exit(3)'
 
 # Prints "<inserted> <deleted>", or dies if the server cannot be asked or answers nonsense.
 delta() {
@@ -127,8 +127,21 @@ fi
 
 log "Rebuilding (the request stays open until the new index is swapped in; progress: <index dir>/sophox.rebuild-index-log.txt)"
 start=$SECONDS
-response="$(qexec python3 -c "$REBUILD_PY")" \
-  || die "Rebuild failed: ${response:-no answer}. The server may still be rebuilding; see the container log and <index dir>/sophox.rebuild-index-log.txt"
+rc=0
+response="$(qexec python3 -c "$REBUILD_PY")" || rc=$?
+if ((rc == 3)); then
+  # QLever answered with an error, so it is no longer writing: its rebuild.<time>.tmp (hundreds of GB on the planet) is garbage
+  log "Rebuild failed: $response"
+  # shellcheck disable=SC2016 # as above
+  left="$(qexec bash -c 'for d in /data/rebuild.*.tmp; do [ -d "$d" ] && echo "$d"; done; true')" || left=""
+  if [[ -n "$left" ]]; then
+    log "Removing the failed rebuild's directory: $left"
+    # shellcheck disable=SC2086 # the names have no spaces
+    qexec rm -rf $left || log "Could not remove $left"
+  fi
+  exit 1
+fi
+((rc == 0)) || die "Rebuild failed: ${response:-no answer}. The server may still be rebuilding; see the container log and <index dir>/sophox.rebuild-index-log.txt"
 log "Rebuilt and swapped in after $((SECONDS - start)) s: $response"
 
 if ((RESTART)); then
