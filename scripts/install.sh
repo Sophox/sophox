@@ -7,7 +7,7 @@
 #   HOST   public host name, e.g. sophox.org; its DNS must point at this server (Let's Encrypt needs ports 80 and 443)
 #   EMAIL  Let's Encrypt account e-mail
 #
-# What it does: installs Docker Engine (held at its version), ufw, unattended-upgrades and disk/memory monitoring;
+# What it does: installs Docker Engine (security updates automatic), ufw, unattended-upgrades and disk/memory monitoring;
 # hardens ssh (only if a key is installed for you, so you cannot lock yourself out) and /proc; makes the system user
 # `sophox` that owns the data; clones this repo into REPO_DIR (owned by root); writes docker/.env; installs the systemd
 # units and starts sophox-import.service, which downloads the planet, builds the index, starts the stack and enables the
@@ -53,6 +53,10 @@ set_env() { # file key value
     { print }
     END { if (!done) print key "=" ENVIRON["VALUE"] }' "$1" >"$new"
   mv "$new" "$1"
+}
+# Writes the text to a file unless it is there already
+write_if_changed() { # file text
+  [[ "$(cat "$1" 2>/dev/null || true)" == "$2" ]] || printf '%s\n' "$2" >"$1"
 }
 # The value of KEY in a dotenv file (the last such line), or nothing
 env_val() { # file key
@@ -113,17 +117,21 @@ main() {
   # ---- Docker Engine, Buildx and Compose from Docker's apt repository (docs.docker.com/engine/install) ----------------
   local docker_conf_new=""
   if [[ ! -s /etc/docker/daemon.json ]]; then
-    log "docker: log rotation in /etc/docker/daemon.json"
+    log "docker: log rotation and live-restore in /etc/docker/daemon.json"
     mkdir -p /etc/docker
     cat >/etc/docker/daemon.json <<'EOF'
 {
   "log-driver": "json-file",
-  "log-opts": { "max-size": "10m", "max-file": "3" }
+  "log-opts": { "max-size": "10m", "max-file": "3" },
+  "live-restore": true
 }
 EOF
     docker_conf_new=1
   elif ! grep -q max-size /etc/docker/daemon.json; then
     warn "/etc/docker/daemon.json exists without log rotation; left as it is. Add \"log-opts\": {\"max-size\": \"10m\", \"max-file\": \"3\"} (the Sophox containers set their own)."
+  fi
+  if [[ -s /etc/docker/daemon.json && -z "$docker_conf_new" ]] && ! grep -q live-restore /etc/docker/daemon.json; then
+    warn "/etc/docker/daemon.json exists without live-restore; left as it is. Add \"live-restore\": true, so that a Docker upgrade does not stop the containers (QLever takes long to reload the index)."
   fi
   if ! { docker compose version && docker buildx version; } >/dev/null 2>&1; then
     log "docker: installing Docker Engine from download.docker.com"
@@ -137,11 +145,37 @@ EOF
   else
     log "docker: already installed with compose and buildx; kept"
   fi
-  # Upgrade Docker on purpose only (apt upgrade and unattended-upgrades leave held packages alone).
+  # Docker's minor and patch releases (security fixes; containerd.io bundles runc) come from unattended-upgrades, as Docker
+  # patches only its newest minor release. live-restore keeps the containers running while dockerd is replaced (should
+  # it not, the restart policy brings them back and QLever reloads). docker-ce is pinned to its installed major version:
+  # a new major version is installed on purpose. Without live-restore, an upgrade would stop QLever
+  # (up to 30 min to reload), so the packages stay held.
   local p
-  for p in docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin; do
-    ! dpkg -s "$p" >/dev/null 2>&1 || apt-mark hold "$p" >/dev/null
-  done
+  if grep -q live-restore /etc/docker/daemon.json; then
+    for p in docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin; do
+      ! dpkg -s "$p" >/dev/null 2>&1 || apt-mark unhold "$p" >/dev/null
+    done
+    # download.docker.com's Release files say "Origin: Docker" (Ubuntu and Debian)
+    write_if_changed /etc/apt/apt.conf.d/52sophox-docker-upgrades 'Unattended-Upgrade::Origins-Pattern { "origin=Docker"; };'
+    # 5:29.10.2-1~ubuntu.24.04~noble -> 5:29.*
+    local dver
+    dver="$(dpkg-query -W -f '${Version}' docker-ce 2>/dev/null | sed -n 's/^\([0-9]*:[0-9]*\)\..*/\1/p')"
+    if [[ -n "$dver" ]]; then
+      write_if_changed /etc/apt/preferences.d/sophox-docker "# Written by scripts/install.sh. Docker's minor and patch releases install by themselves (live-restore keeps the
+# containers running); a new major version does not. To move to one: remove or edit this pin, apt upgrade, and expect
+# the containers to restart. A run of install.sh then pins the new major version.
+Package: docker-ce docker-ce-cli
+Pin: version $dver.*
+Pin-Priority: 1001"
+    else
+      warn "could not read the version of docker-ce; Docker is not pinned to its major version"
+    fi
+  else
+    for p in docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin; do
+      ! dpkg -s "$p" >/dev/null 2>&1 || apt-mark hold "$p" >/dev/null
+    done
+    warn "Docker stays held and gets no automatic upgrades: /etc/docker/daemon.json has no live-restore, so an upgrade would stop all containers. Add \"live-restore\": true to it and run systemctl reload docker; then run this script again to enable the upgrades."
+  fi
   systemctl enable docker >/dev/null 2>&1 || true
   # A running Docker (a re-run, a host that had it) is restarted only for a daemon.json that was just written.
   if [[ -n "$docker_conf_new" ]]; then systemctl restart docker; else systemctl start docker; fi
@@ -212,6 +246,10 @@ EOF
   SUID="$(id -u sophox)" SGID="$(id -g sophox)"
   mkdir -p "$REPO_DIR" "$SOPHOX_DATA"
   chown sophox:sophox "$SOPHOX_DATA"
+  # Traefik runs as sophox and keeps its certificates here; it makes acme.json (mode 600) itself
+  mkdir -p "$SOPHOX_DATA/acme"
+  chown "$SUID:$SGID" "$SOPHOX_DATA/acme"
+  chmod 700 "$SOPHOX_DATA/acme"
 
   # ---- The repo, owned by root and readable by all ------------------------------------------------------------------
   if [[ -d "$REPO_DIR/.git" ]]; then

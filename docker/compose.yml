@@ -22,7 +22,11 @@ services:
     restart: unless-stopped
     oom_score_adj: -500
     <<: *hardening
-    cap_add: [NET_BIND_SERVICE]
+    # Not root: the state is a plain directory under SOPHOX_DATA (install.sh makes it, mode 700), like QLever's index.
+    # Binding 80 and 443 needs no capability when this container's unprivileged port range starts at 0.
+    user: "${SOPHOX_UID:-1000}:${SOPHOX_GID:-1000}"
+    sysctls:
+      net.ipv4.ip_unprivileged_port_start: 0
     read_only: true
     command:
       - --entrypoints.http.address=:80
@@ -50,7 +54,7 @@ services:
       - "${TRAEFIK_BIND:-0.0.0.0}:${TRAEFIK_HTTPS_PORT:-443}:443"
     volumes:
       - ./traefik/dynamic.yml:/etc/traefik/dynamic.yml:ro
-      - traefik-acme:/acme
+      - ${SOPHOX_DATA:?set SOPHOX_DATA in docker/.env}/acme:/acme
     networks: [frontend]
     healthcheck:
       test: ["CMD", "traefik", "healthcheck", "--ping", "--ping.entrypoint=traefik", "--entrypoints.traefik.address=:8082"]
@@ -78,6 +82,8 @@ services:
     #           arbitrary URLs (internal services, cloud metadata).
     #  --rebuild-keep-previous-index-dirs none: a rebuild needs room for a second index; keeping the old one as well
     #           would need a third.
+    #  --no-metrics-log: the metrics log keeps the text of every query and update in the index directory and never
+    #           shrinks (1.6 GB in 7 hours), and it holds every public query.
     #  oom_score_adj 300: under memory pressure the kernel kills QLever (which restarts and reloads) before the proxy
     #           and Traefik (-500), which can then still answer 503 instead of the whole site going dark.
     #
@@ -110,6 +116,7 @@ services:
         --rebuild-keep-previous-index-dirs ${QLEVER_KEEP_PREVIOUS_INDEX:-none}
         --service-allowed-iri-prefixes https://query.wikidata.org/
         --no-resource-usage-log
+        --no-metrics-log
     environment:
       QLEVER_ACCESS_TOKEN: ${QLEVER_ACCESS_TOKEN:?set QLEVER_ACCESS_TOKEN in docker/.env}
     volumes:
@@ -231,6 +238,3 @@ networks:
   # QLever, the proxy and the updater. Nothing here is published to the host. It is not `internal: true` because QLever
   # reaches Wikidata for federated queries and the updater reaches the OSM replication server.
   backend:
-
-volumes:
-  traefik-acme:

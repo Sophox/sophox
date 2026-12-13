@@ -6,6 +6,10 @@ on:
   pull_request:
   workflow_dispatch:
 
+# Jobs only read the repo; the caches use their own token, not GITHUB_TOKEN.
+permissions:
+  contents: read
+
 # A newer push to the same branch or PR cancels the run it replaces.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -16,10 +20,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: shellcheck scripts/*.sh # fast, so first; settings in .shellcheckrc
-      - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: just
       - run: just test
@@ -28,9 +32,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: just
       - run: just e2e
@@ -41,7 +45,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 2 # HEAD^1 is the base of a PR's merge commit, and the previous commit on main
       - name: Relevant?
@@ -66,14 +70,14 @@ jobs:
       - name: Cached rust images
         if: steps.rel.outputs.relevant == 'true'
         id: rust-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/images/rust.tar
           key: img-rust-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/**', '!crates/*/tests/**', 'docker/rust.Dockerfile', 'rust-toolchain.toml') }}
       - name: Cached gui image
         if: steps.rel.outputs.relevant == 'true'
         id: gui-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/images/gui.tar
           key: img-gui-${{ steps.gui.outputs.sha }}-${{ hashFiles('docker/gui.Dockerfile', 'docker/gui.Dockerfile.dockerignore') }}
@@ -94,13 +98,13 @@ jobs:
       # Saved right after the build, not at the end of the job: a failing test must not throw the images away
       - name: Save rust images
         if: steps.rel.outputs.relevant == 'true' && steps.rust-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/images/rust.tar
           key: ${{ steps.rust-cache.outputs.cache-primary-key }}
       - name: Save gui image
         if: steps.rel.outputs.relevant == 'true' && steps.gui-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/images/gui.tar
           key: ${{ steps.gui-cache.outputs.cache-primary-key }}
