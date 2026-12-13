@@ -16,7 +16,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: shellcheck scripts/*.sh # fast, so first; settings in .shellcheckrc
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@v2
@@ -28,7 +28,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@v2
         with:
@@ -41,7 +41,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 2 # HEAD^1 is the base of a PR's merge commit, and the previous commit on main
       - name: Relevant?
@@ -66,14 +66,14 @@ jobs:
       - name: Cached rust images
         if: steps.rel.outputs.relevant == 'true'
         id: rust-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ~/images/rust.tar
           key: img-rust-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/**', '!crates/*/tests/**', 'docker/rust.Dockerfile', 'rust-toolchain.toml') }}
       - name: Cached gui image
         if: steps.rel.outputs.relevant == 'true'
         id: gui-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ~/images/gui.tar
           key: img-gui-${{ steps.gui.outputs.sha }}-${{ hashFiles('docker/gui.Dockerfile', 'docker/gui.Dockerfile.dockerignore') }}
@@ -94,13 +94,13 @@ jobs:
       # Saved right after the build, not at the end of the job: a failing test must not throw the images away
       - name: Save rust images
         if: steps.rel.outputs.relevant == 'true' && steps.rust-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ~/images/rust.tar
           key: ${{ steps.rust-cache.outputs.cache-primary-key }}
       - name: Save gui image
         if: steps.rel.outputs.relevant == 'true' && steps.gui-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ~/images/gui.tar
           key: ${{ steps.gui-cache.outputs.cache-primary-key }}
