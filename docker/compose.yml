@@ -81,7 +81,8 @@ services:
     #  --service-allowed-iri-prefixes: federation only to Wikidata, so a public query cannot make the server fetch
     #           arbitrary URLs (internal services, cloud metadata).
     #  --rebuild-keep-previous-index-dirs none: a rebuild needs room for a second index; keeping the old one as well
-    #           would need a third.
+    #           would need a third. (QLever's in-process rebuild crashes at planet scale, ad-freiburg/qlever#4178; the
+    #           monthly sophox-reindex makes a new index from the state instead.)
     #  --no-metrics-log: the metrics log keeps the text of every query and update in the index directory and never
     #           shrinks (1.6 GB in 7 hours), and it holds every public query.
     #  oom_score_adj 300: under memory pressure the kernel kills QLever (which restarts and reloads) before the proxy
@@ -185,8 +186,8 @@ services:
     <<: *hardening
     read_only: true
     user: "${SOPHOX_UID:-1000}:${SOPHOX_GID:-1000}"
-    # The conversion flags must be the ones the index was built with, as in docs/planet-import.md step 4:
-    # geometries of up to 16 KiB (see there why), --add-rel-loc (a default).
+    # The conversion flags must be the ones the index was built with: they come from docker/qlever.env, as for the
+    # scripts that build it (docs/planet-import.md).
     command:
       - update
       - --state-dir
@@ -195,8 +196,9 @@ services:
       - http://qlever:7001/
       - --access-token-env
       - QLEVER_ACCESS_TOKEN
+      - --add-rel-loc=${OSM2RDF_ADD_REL_LOC:?pass --env-file docker/qlever.env}
       - --max-geometry-bytes
-      - "16384"
+      - "${OSM2RDF_MAX_GEOMETRY_BYTES:?pass --env-file docker/qlever.env}"
     environment:
       QLEVER_ACCESS_TOKEN: ${QLEVER_ACCESS_TOKEN:?set QLEVER_ACCESS_TOKEN in docker/.env}
       RUST_LOG: info

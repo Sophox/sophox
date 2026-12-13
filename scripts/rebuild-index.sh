@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# A manual tool only: QLever's in-process rebuild currently crashes at planet scale (ad-freiburg/qlever#4178), so no timer
+# runs this. The supported way to get rid of the delta is sophox-reindex (scripts/reindex.sh), which makes a new index
+# from the updater's state and switches to it. This script is for a small index, or to try a QLever that has fixed it.
+#
 # Folds the updates that accumulated in QLever (the "delta triples" the minutely updater sends) into the main index.
 #
 # How QLever does it (QLever docs: https://docs.qlever.dev/rebuild-index/): `POST /` with `cmd=rebuild-index` and the
@@ -45,10 +49,10 @@ log() { echo "$(date -Is) $*"; }
 die() { log "$*"; exit 1; }
 qexec() { "${COMPOSE[@]}" exec -T qlever "$@"; }
 
-# Only one rebuild at a time (a timer run and a manual one, for instance). Not in /tmp: the unit has a private /tmp, so a
-# manual run would lock another file. /run/lock is shared.
-exec 9>/run/lock/sophox-rebuild-index.lock
-flock -n 9 || die "Another rebuild is running"
+# Only one rebuild at a time, and not together with scripts/reindex.sh, which uses the same lock. /run/lock is shared by all
+# processes (a /tmp may be private to a unit).
+exec 9>/run/lock/sophox-reindex.lock
+flock -n 9 || die "Another rebuild or reindex is running"
 
 # Wait (bounded) until the server answers: after a boot the index may still be loading.
 ready() { qexec curl -sf -m 5 -o /dev/null 'http://localhost:7001/?cmd=get-settings' 2>/dev/null; }

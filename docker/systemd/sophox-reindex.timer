@@ -1,0 +1,12 @@
+[Unit]
+Description=Monthly Sophox index rebuild from the state
+
+[Timer]
+# The first Sunday of the month, 03:00 UTC (Saturday night in US Eastern), the quietest hour. If the server was off then,
+# run at the next boot.
+OnCalendar=Sun *-*-01..07 03:00:00 UTC
+Persistent=true
+RandomizedDelaySec=15min
+
+[Install]
+WantedBy=timers.target

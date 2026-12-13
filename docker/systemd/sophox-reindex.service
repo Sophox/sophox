@@ -1,0 +1,19 @@
+[Unit]
+Description=Sophox: make a new QLever index from the updater's state and switch to it
+Documentation=https://github.com/Sophox/sophox/blob/main/docs/planet-import.md
+After=sophox.service docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+# scripts/install.sh installs this file with the paths of its REPO_DIR; edit them only if you move the repo.
+WorkingDirectory=/opt/sophox
+# Optional settings (REINDEX_MEMORY, REINDEX_STXXL_MEMORY, ...), see scripts/reindex.sh.
+EnvironmentFile=-/etc/sophox/reindex.env
+# No PrivateTmp: the script's temporary directory (the FIFO of the index build) is mounted into containers by Docker,
+# which would not see a private /tmp.
+ExecStart=/opt/sophox/scripts/reindex.sh
+# 4-6 hours is estimated for the planet (not measured); leave room for a slow disk.
+TimeoutStartSec=24h
+# A stop (shutdown) lets the script put things back: remove index.new, start the updater.
+TimeoutStopSec=15min
