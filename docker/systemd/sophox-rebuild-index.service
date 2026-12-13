@@ -6,7 +6,7 @@ Requires=docker.service
 
 [Service]
 Type=oneshot
-# Change to where the repo is checked out on the server.
+# scripts/install.sh installs this file with the paths of its REPO_DIR; edit them only if you move the repo.
 WorkingDirectory=/opt/sophox
 ExecStart=/opt/sophox/scripts/rebuild-index.sh
 # About 20 minutes per 10 billion triples on fast NVMe; leave room for a slow disk.

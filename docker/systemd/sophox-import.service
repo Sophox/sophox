@@ -1,0 +1,24 @@
+[Unit]
+Description=Sophox first import: planet download, updater state, QLever index, start of the stack
+Documentation=https://github.com/Sophox/sophox/blob/main/docs/planet-import.md
+After=docker.service network-online.target
+Requires=docker.service
+Wants=network-online.target
+# Once the import is complete this unit never runs again.
+ConditionPathExists=!/srv/sophox/import/complete
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/sophox
+# Optional settings (PLANET_URL, STXXL_MEMORY, ...) written by scripts/install.sh from its environment.
+EnvironmentFile=-/etc/sophox/import.env
+ExecStart=/opt/sophox/scripts/import-planet.sh
+# No Restart=: a heavy step that fails must not start over by itself. Read the journal (journalctl -u sophox-import),
+# fix the cause, and run `systemctl start sophox-import`: steps that are done are skipped.
+TimeoutStartSec=infinity
+# Let an index build that is stopped by a shutdown clean up after itself.
+TimeoutStopSec=5min
+
+[Install]
+# Started at boot too, so that a reboot in the middle of the import continues it.
+WantedBy=multi-user.target
