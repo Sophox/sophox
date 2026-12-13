@@ -47,8 +47,11 @@ jobs:
       - name: Relevant?
         id: rel
         run: |
+          set -o pipefail
+          # A failing diff counts as relevant: better a needless run than a skipped one
           if [[ "${{ github.event_name }}" == workflow_dispatch ]] ||
-            git diff --name-only HEAD^1 HEAD | grep -qE '^(scripts/|docker/|crates/|Cargo\.toml$|Cargo\.lock$|rust-toolchain\.toml$|wikidata-query-gui$|\.github/workflows/|\.shellcheckrc$)'; then
+            ! changed="$(git diff --name-only HEAD^1 HEAD)" ||
+            grep -qE '^(scripts/|docker/|crates/|Cargo\.toml$|Cargo\.lock$|rust-toolchain\.toml$|wikidata-query-gui$|\.github/workflows/|\.shellcheckrc$)' <<<"$changed"; then
             echo "relevant=true" >>"$GITHUB_OUTPUT"
           else
             echo "Nothing the install depends on changed: skipped"
@@ -66,7 +69,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/images/rust.tar
-          key: img-rust-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/**', 'docker/rust.Dockerfile', 'rust-toolchain.toml') }}
+          key: img-rust-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/**', '!crates/*/tests/**', 'docker/rust.Dockerfile', 'rust-toolchain.toml') }}
       - name: Cached gui image
         if: steps.rel.outputs.relevant == 'true'
         id: gui-cache

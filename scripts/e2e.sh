@@ -23,7 +23,7 @@ NET="sophox-e2e-$$"
 TOKEN="e2e-token"
 PORT="${E2E_PORT:-18080}"
 
-# shellcheck disable=SC2329 # runs through the EXIT trap
+# shellcheck disable=SC2329,SC2317 # runs through the EXIT trap
 cleanup() {
   docker ps -aq --filter "name=^$NET-" | xargs -r docker rm -f >/dev/null 2>&1 || true
   docker network rm "$NET" >/dev/null 2>&1 || true

@@ -58,11 +58,15 @@ sudo git config --system --add safe.directory '*'
 BRANCH=ci-install-test
 git -C "$ROOT" checkout -q -B "$BRANCH"
 t0=$SECONDS
-sudo env REPO_URL="$ROOT" REPO_BRANCH="$BRANCH" \
-  PLANET_FILE="$WORK/old.osm.pbf" REPLICATION_URL="http://$GATEWAY:8000" REPLICATION_SEQUENCE=1 SOPHOX_SKIP_BUILD=1 \
-  STXXL_MEMORY=1G QLEVER_MEMORY_FOR_QUERIES=1G QLEVER_CACHE_MAX_SIZE=512M QLEVER_CACHE_MAX_SIZE_SINGLE_ENTRY=256M \
-  ACME_CA_SERVER=https://127.0.0.1:1/unreachable TRAEFIK_BIND=127.0.0.1 \
-  bash "$ROOT/scripts/install.sh" "$HOST" ci@example.org
+# Piped into bash, as an operator runs it with curl
+INSTALL_ENV=(REPO_URL="$ROOT" REPO_BRANCH="$BRANCH"
+  PLANET_FILE="$WORK/old.osm.pbf" REPLICATION_URL="http://$GATEWAY:8000" REPLICATION_SEQUENCE=1 SOPHOX_SKIP_BUILD=1
+  STXXL_MEMORY=1G QLEVER_MEMORY_FOR_QUERIES=1G QLEVER_CACHE_MAX_SIZE=512M QLEVER_CACHE_MAX_SIZE_SINGLE_ENTRY=256M
+  ACME_CA_SERVER=https://127.0.0.1:1/unreachable TRAEFIK_BIND=127.0.0.1)
+# shellcheck disable=SC2002 # a pipe on purpose: this is how `curl | bash` feeds the script
+install_sh() { cat "$ROOT/scripts/install.sh" | sudo env "${INSTALL_ENV[@]}" bash -s -- "$HOST" ci@your-domain.org; }
+started() { sudo docker ps -q | xargs -r sudo docker inspect -f '{{.Name}} {{.State.StartedAt}}' | sort; }
+install_sh
 log "install.sh took $((SECONDS - t0)) s"
 
 # The import runs on its own now
@@ -98,7 +102,8 @@ if [[ -e /etc/ssh/sshd_config.d/10-sophox.conf ]]; then
 else
   log "ok   no ssh key on this machine: the sshd drop-in was skipped"
 fi
-check "docker/.env is mode 600 and owned by sophox" bash -c "[[ \$(stat -c '%a %U' /opt/sophox/docker/.env) == '600 sophox' ]]"
+check "docker/.env is mode 600 and root's" bash -c "[[ \$(stat -c '%a %U' /opt/sophox/docker/.env) == '600 root' ]]"
+check "the index belongs to sophox" bash -c "[[ \$(stat -c %U $DATA/index/sophox.index.pso) == sophox ]]"
 
 # The updater applies the fixture's diff: poll, as it needs a moment after the stack starts
 for _ in $(seq 1 60); do
@@ -112,6 +117,14 @@ code="$(curl -sk -o /dev/null -w '%{http_code}' --resolve "$HOST:443:127.0.0.1" 
 if [[ "$code" == 403 ]]; then log "ok   an update through /sparql is refused (403)"; else fail "an update through /sparql got $code, not 403"; fi
 code="$(curl -sk -o /dev/null -w '%{http_code}' --resolve "$HOST:443:127.0.0.1" "https://$HOST/")"
 if [[ "$code" == 200 ]]; then log "ok   the GUI answers 200"; else fail "the GUI got $code, not 200"; fi
+
+# A second run: succeeds, keeps .env, and does not touch the running stack
+token_before="$(sudo sha256sum /opt/sophox/docker/.env | cut -d' ' -f1)"
+started_before="$(started)"
+if install_sh >"$WORK/install2.log" 2>&1; then log "ok   install.sh run again exits 0"; else fail "install.sh run again failed"; tail -30 "$WORK/install2.log"; fi
+[[ "$(sudo sha256sum /opt/sophox/docker/.env | cut -d' ' -f1)" == "$token_before" ]] || fail ".env changed on the second run"
+[[ "$(started)" == "$started_before" ]] || fail "the second run restarted containers"
+log "ok   the second run kept .env and the containers"
 
 if ((FAILED)); then
   dump
