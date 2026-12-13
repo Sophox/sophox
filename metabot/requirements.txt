@@ -1,5 +1,0 @@
--i https://pypi.org/simple
-
-pywikiapi>=4.3.0
-pywikibot>=6.0.0
-requests>=2.25.1

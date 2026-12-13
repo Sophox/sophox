@@ -1,4 +1,4 @@
-# The Sophox server stack on QLever. The old dc-*.yml files are for the Blazegraph stack and are retired after the cut-over.
+# The Sophox server stack on QLever.
 #
 # Start (and rebuild whatever changed) with the QLever pin and the settings:
 #   docker compose --env-file docker/qlever.env --env-file docker/.env -f docker/compose.yml up -d --build
