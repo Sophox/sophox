@@ -178,6 +178,8 @@ services:
     <<: *hardening
     read_only: true
     user: "${SOPHOX_UID:-1000}:${SOPHOX_GID:-1000}"
+    # The conversion flags must be the ones the index was built with, as in docs/planet-import.md step 5b:
+    # geometries of up to 16 KiB (see there why), --add-rel-loc (a default).
     command:
       - update
       - --state-dir
@@ -186,6 +188,8 @@ services:
       - http://qlever:7001/
       - --access-token-env
       - QLEVER_ACCESS_TOKEN
+      - --max-geometry-bytes
+      - "16384"
     environment:
       QLEVER_ACCESS_TOKEN: ${QLEVER_ACCESS_TOKEN:?set QLEVER_ACCESS_TOKEN in docker/.env}
       RUST_LOG: info
