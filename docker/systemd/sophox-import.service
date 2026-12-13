@@ -2,8 +2,7 @@
 Description=Sophox first import: planet download, updater state, QLever index, start of the stack
 Documentation=https://github.com/Sophox/sophox/blob/main/docs/planet-import.md
 After=docker.service network-online.target
-Requires=docker.service
-Wants=network-online.target
+Wants=docker.service network-online.target
 # Once the import is complete this unit never runs again.
 ConditionPathExists=!/srv/sophox/import/complete
 
