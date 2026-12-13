@@ -42,16 +42,17 @@ APT=(apt-get -o DPkg::Lock::Timeout=600 -y -qq)
 
 # Sets KEY=VALUE in a dotenv file: replaces the line `KEY=...` or its commented form `#KEY=...`, else appends.
 set_env() { # file key value
-  # umask 077: the file holds the access token, and mv keeps the mode of the new file
-  (
-    umask 077
-    VALUE="$3" awk -v key="$2" '
-      BEGIN { done = 0 }
-      $0 ~ "^#?" key "=" && !done { print key "=" ENVIRON["VALUE"]; done = 1; next }
-      { print }
-      END { if (!done) print key "=" ENVIRON["VALUE"] }' "$1" >"$1.new"
-  )
-  mv "$1.new" "$1"
+  # mktemp makes the new file 0600 and chmod makes sure of it (the directory may have a default ACL that widens what a
+  # shell redirect creates): the file holds the access token, and mv keeps the mode of the new file
+  local new
+  new="$(mktemp "$1.XXXXXX")"
+  chmod 600 "$new"
+  VALUE="$3" awk -v key="$2" '
+    BEGIN { done = 0 }
+    $0 ~ "^#?" key "=" && !done { print key "=" ENVIRON["VALUE"]; done = 1; next }
+    { print }
+    END { if (!done) print key "=" ENVIRON["VALUE"] }' "$1" >"$new"
+  mv "$new" "$1"
 }
 # The value of KEY in a dotenv file (the last such line), or nothing
 env_val() { # file key
@@ -247,6 +248,7 @@ EOF
       QLEVER_CACHE_MAX_SIZE_SINGLE_ENTRY QLEVER_PARALLEL_QUERIES QLEVER_TIMEOUT QLEVER_KEEP_PREVIOUS_INDEX; do
       [[ -z "${!k:-}" ]] || set_env "$tmp" "$k" "${!k}"
     done
+    chmod 600 "$tmp"
     mv "$tmp" "$ENV_FILE"
   else
     log "$ENV_FILE exists; kept"
