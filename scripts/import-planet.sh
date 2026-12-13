@@ -7,17 +7,24 @@
 # $SOPHOX_DATA/import/complete is written, and the unit then no longer starts. After a failure, fix the cause and run
 #   systemctl start sophox-import
 # To redo a step, delete its .done file. The steps are those of docs/planet-import.md:
-#   images -> download -> init-state -> index -> start -> timer -> cleanup
+#   images -> download -> init-state -> catch-up -> index -> start -> caught-up -> timer -> cleanup
+# The index is made from the updater's state, not from the planet file: init-state keeps the tags, catch-up brings the state
+# to the present (so that the index is current when it starts, and the planet file, 96 GB, can be deleted before the build),
+# and `osm2rdf export` streams the state into qlever-index. The updater then only has the last hours to apply.
 #
 # Settings: docker/.env (read, never sourced), and /etc/sophox/import.env or the environment for the rest:
 #   PLANET_URL=https://planet.openstreetmap.org/pbf/planet-latest.osm.pbf  what to download; PLANET_URL.md5 must exist
 #   PLANET_FILE=/path/x.osm.pbf  use this local file, download nothing (md5 is checked if x.osm.pbf.md5 is beside it);
 #                                it is never deleted. (A planet put on the disk beforehand can be used this way.)
 #   STXXL_MEMORY=12G             memory for the index sort (default as measured on the 125 GB server)
-#   EXTRA_PARSE_FLAGS=           more flags for `osm2rdf parse` (they must then also go to the updater service)
+#   EXTRA_PARSE_FLAGS=           more conversion flags for `osm2rdf export` (they must then also go to the updater service,
+#                                and to REINDEX_EXTRA_FLAGS); the standard ones are in docker/qlever.env
 #   QLEVER_WAIT_MINUTES=45       how long to wait for QLever to load the index
+#   CATCHUP_MAX_LAG_MINUTES=30   the data counts as caught up when it is at most this far behind the replication server
+#   CATCHUP_WAIT_HOURS=12        how long to wait for that after the stack starts
 #   REPLICATION_URL, REPLICATION_SEQUENCE  for a test with a small file: the replication stream and the sequence that
-#                                the file is up to (osm2rdf init-state --replication-url, --sequence)
+#                                the file is up to (osm2rdf init-state --replication-url, --sequence). The stream is also
+#                                the one the caught-up check compares with; without it, it is the planet's minutely one
 #   SOPHOX_SKIP_BUILD=1          do not build the images; fail if they are not there (CI loads them from a cache)
 set -euo pipefail
 
@@ -28,10 +35,8 @@ log() { echo "[import $(TZ=America/New_York date '+%F %T %Z')] $*"; }
 die() { log "ERROR: $*"; exit 1; }
 [[ $EUID -eq 0 ]] || { echo "Run as root (systemctl start sophox-import)" >&2; exit 1; }
 
-# The value of KEY in a dotenv file (the last such line), or nothing. The file is data, not shell: it is never sourced.
-env_val() { # file key
-  { grep -E "^$2=" "$1" 2>/dev/null || true; } | tail -n1 | cut -d= -f2-
-}
+# shellcheck source=lib.sh
+source "$ROOT/scripts/lib.sh"
 ENV_FILE=docker/.env
 [[ -r "$ENV_FILE" ]] || die "$ROOT/$ENV_FILE is missing (scripts/install.sh writes it)"
 SOPHOX_DATA="$(env_val $ENV_FILE SOPHOX_DATA)"
@@ -53,6 +58,8 @@ PLANET_FILE="${PLANET_FILE:-}"
 STXXL_MEMORY="${STXXL_MEMORY:-12G}"
 EXTRA_PARSE_FLAGS="${EXTRA_PARSE_FLAGS:-}"
 QLEVER_WAIT_MINUTES="${QLEVER_WAIT_MINUTES:-45}"
+CATCHUP_MAX_LAG_MINUTES="${CATCHUP_MAX_LAG_MINUTES:-30}"
+CATCHUP_WAIT_HOURS="${CATCHUP_WAIT_HOURS:-12}"
 MARK="$SOPHOX_DATA/import"
 PLANET_DIR="$SOPHOX_DATA/planet"
 COMPOSE=(docker compose --env-file docker/qlever.env --env-file docker/.env -f docker/compose.yml --profile updater)
@@ -132,9 +139,10 @@ osm2rdf() {
     sophox/osm2rdf:local "$@"
 }
 
-# --- c. updater state -----------------------------------------------------------------------------------------------
+# --- c. updater state, with tags (they are what `export` makes the index from) ----------------------------------------
 init_state() {
   # This step runs only when there is no finished state, so what is in the directory is left over from a failed run
+  rm -f "$MARK/state-with-tags"
   mkdir -p "$SOPHOX_DATA/state"
   find "$SOPHOX_DATA/state" -mindepth 1 -delete
   chown "$SUID:$SGID" "$SOPHOX_DATA/state"
@@ -142,12 +150,25 @@ init_state() {
   [[ -z "${REPLICATION_URL:-}" ]] || extra+=(--replication-url "$REPLICATION_URL")
   [[ -z "${REPLICATION_SEQUENCE:-}" ]] || extra+=(--sequence "$REPLICATION_SEQUENCE")
   osm2rdf init-state --state-dir /state ${extra[@]+"${extra[@]}"} "/planet/$(basename "$PBF")"
+  # What scripts/reindex.sh (and install.sh) check before they rely on the state to make an index
+  touch "$MARK/state-with-tags"
 }
 
-# --- d. index (docs/planet-import.md: the streamed build). One after the other with init-state: memory. ---------------
+# --- d. bring the state to the present; the planet file is then not needed -----------------------------------------------
+catch_up() {
+  local extra=()
+  [[ -z "${REPLICATION_URL:-}" ]] || extra+=(--replication-url "$REPLICATION_URL")
+  osm2rdf catch-up --state-dir /state ${extra[@]+"${extra[@]}"}
+  if [[ -z "$PLANET_FILE" ]]; then # a file the operator gave is never deleted
+    log "deleting the planet file: the rest is made from the state"
+    rm -f "$PBF" "$PBF.md5"
+  fi
+}
+
+# --- e. index, streamed from the state (docs/planet-import.md). No QLever runs yet, so the build has the memory. -----------
 build_index() {
-  mkdir -p "$SOPHOX_DATA/cache" "$SOPHOX_DATA/index"
-  chown "$SUID:$SGID" "$SOPHOX_DATA/cache" "$SOPHOX_DATA/index"
+  mkdir -p "$SOPHOX_DATA/index"
+  chown "$SUID:$SGID" "$SOPHOX_DATA/index"
   # This unit is a oneshot, so no other build of ours can be running: containers left by an earlier, killed one go
   local old
   old="$(docker ps -aq --filter "label=sophox-index-dir=$SOPHOX_DATA/index")"
@@ -156,47 +177,32 @@ build_index() {
     # shellcheck disable=SC2086 # container IDs
     docker rm -f $old >/dev/null
   fi
+  local add_rel_loc max_geometry_bytes
+  add_rel_loc="$(env_val docker/qlever.env OSM2RDF_ADD_REL_LOC)"
+  max_geometry_bytes="$(env_val docker/qlever.env OSM2RDF_MAX_GEOMETRY_BYTES)"
+  [[ -n "$add_rel_loc" && -n "$max_geometry_bytes" ]] || die "docker/qlever.env has no OSM2RDF_ADD_REL_LOC and OSM2RDF_MAX_GEOMETRY_BYTES"
   # EXTRA_PARSE_FLAGS is split at spaces on purpose
   # shellcheck disable=SC2086
-  RUN_USER="$SUID:$SGID" NODE_CACHE_DIR="$SOPHOX_DATA/cache" STXXL_MEMORY="$STXXL_MEMORY" \
-    scripts/build-index.sh --from-pbf "$PBF" --add-rel-loc --max-geometry-bytes 16384 $EXTRA_PARSE_FLAGS "$SOPHOX_DATA/index"
+  RUN_USER="$SUID:$SGID" STXXL_MEMORY="$STXXL_MEMORY" \
+    scripts/build-index.sh --from-state "$SOPHOX_DATA/state" --add-rel-loc="$add_rel_loc" --max-geometry-bytes "$max_geometry_bytes" \
+    $EXTRA_PARSE_FLAGS "$SOPHOX_DATA/index"
   # The script's own files (logs, settings) are root's; the index and its directory must be sophox's
   chown -R "$SUID:$SGID" "$SOPHOX_DATA/index"
 }
 
-# --- e. start the stack and check it --------------------------------------------------------------------------------
+# --- f. start the stack and check it --------------------------------------------------------------------------------
 start_stack() {
   # Traefik runs as the sophox user and keeps its certificates here (install.sh makes it; this is for a hand-made setup)
   mkdir -p "$SOPHOX_DATA/acme"
   chown "$SUID:$SGID" "$SOPHOX_DATA/acme"
   chmod 700 "$SOPHOX_DATA/acme"
   systemctl enable --now sophox.service
-  local deadline=$((SECONDS + QLEVER_WAIT_MINUTES * 60)) health="" status="" cid
-  log "waiting for QLever to load the index (up to $QLEVER_WAIT_MINUTES min)"
-  until [[ "$health" == healthy ]]; do
-    cid="$("${COMPOSE[@]}" ps -aq qlever)"
-    if [[ -n "$cid" ]]; then
-      status="$(docker inspect -f '{{.State.Status}}' "$cid")"
-      health="$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$cid")"
-      if [[ "$status" == exited || "$status" == restarting || "$status" == dead ]]; then
-        log "QLever is $status; its last log lines (the line with the access token left out):"
-        docker logs --tail 30 "$cid" 2>&1 | grep -v 'Access token' || true
-        return 1
-      fi
-    fi
-    ((SECONDS < deadline)) || { log "QLever is not healthy after $QLEVER_WAIT_MINUTES min (state: ${health:-no container}); see docker compose logs qlever"; return 1; }
-    [[ "$health" == healthy ]] || sleep 15
-  done
-  log "QLever is healthy"
+  wait_qlever_healthy "$QLEVER_WAIT_MINUTES" || return 1
 
-  # Through Traefik, as a client would. The certificate may still be Traefik's self-signed one (Let's Encrypt needs a
-  # moment, and DNS), so -k.
-  local port="${TRAEFIK_HTTPS_PORT:-443}" bind="${TRAEFIK_BIND:-127.0.0.1}" out="" _
-  [[ "$bind" != 0.0.0.0 ]] || bind=127.0.0.1
+  # Through Traefik, as a client would
+  local out="" _
   for _ in $(seq 1 24); do
-    out="$(curl -sk -m 60 --resolve "$SOPHOX_HOST:$port:$bind" "https://$SOPHOX_HOST:$port/sparql" \
-      -H 'Accept: text/tab-separated-values' \
-      --data-urlencode 'query=SELECT ?d { <https://www.openstreetmap.org> schema:dateModified ?d }' || true)"
+    out="$(sparql_via_traefik 'SELECT ?d { <https://www.openstreetmap.org> schema:dateModified ?d }')"
     if grep -qE '[0-9]{4}-[0-9]{2}-[0-9]{2}' <<<"$out"; then
       log "query through Traefik works; the data is of: $(tail -n1 <<<"$out")"
       return
@@ -207,10 +213,47 @@ start_stack() {
   return 1
 }
 
-# --- f. weekly index rebuild ----------------------------------------------------------------------------------------
-enable_timer() { systemctl enable --now sophox-rebuild-index.timer; }
+# --- g. wait until the updater has closed the gap -----------------------------------------------------------------------
+# The data is caught up when its dateModified (the time of the last diff the updater applied) is at most
+# CATCHUP_MAX_LAG_MINUTES behind the time in the replication server's state.txt, i.e. behind the newest diff there is. The
+# server's clock is the reference, not this machine's, and the same check serves the planet's minutely stream and a test's
+# stream, whose last diff is years old: there the data is exactly at the server's time.
+replication_time() { # the time in the stream's state.txt, as 2021-03-04T05:06:07, or nothing
+  local url="${REPLICATION_URL:-https://planet.openstreetmap.org/replication/minute}" text
+  url="${url#file://}"
+  if [[ "$url" == http://* || "$url" == https://* ]]; then
+    text="$(curl -sf -m 30 "${url%/}/state.txt" || true)"
+  else
+    text="$(cat "$url/state.txt" 2>/dev/null || true)"
+  fi
+  iso_time <<<"${text//\\/}"
+}
+wait_caught_up() {
+  local deadline=$((SECONDS + CATCHUP_WAIT_HOURS * 3600)) server data lag="" next_log=0
+  log "waiting for the updater to catch up (at most $CATCHUP_MAX_LAG_MINUTES min behind the replication server; up to $CATCHUP_WAIT_HOURS h)"
+  while :; do
+    server="$(replication_time)"
+    data="$(data_position | iso_time)"
+    if [[ -n "$server" && -n "$data" ]]; then
+      lag=$((($(date -u -d "${server}Z" +%s) - $(date -u -d "${data}Z" +%s)) / 60))
+      if ((lag <= CATCHUP_MAX_LAG_MINUTES)); then
+        log "caught up: the data is of $data, the replication server's of $server ($lag min)"
+        return
+      fi
+    fi
+    if ((SECONDS >= next_log)); then
+      log "the data is of ${data:-unknown}, the replication server's of ${server:-unknown}: ${lag:+$lag min }behind"
+      next_log=$((SECONDS + 300))
+    fi
+    ((SECONDS < deadline)) || { log "not caught up after $CATCHUP_WAIT_HOURS h; the updater goes on (docker compose logs osm2rdf-update). Run systemctl start sophox-import to wait again"; return 1; }
+    sleep 30
+  done
+}
 
-# --- g. free the disk -----------------------------------------------------------------------------------------------
+# --- h. monthly reindex -------------------------------------------------------------------------------------------------
+enable_timer() { systemctl enable --now sophox-reindex.timer; }
+
+# --- i. free the disk -----------------------------------------------------------------------------------------------
 cleanup() {
   rm -rf "$SOPHOX_DATA/cache"
   if [[ -z "$PLANET_FILE" ]]; then
@@ -224,9 +267,11 @@ preflight
 step images build_images
 step download download
 step init-state init_state
+step catch-up catch_up
 step index build_index
 step start start_stack
+step caught-up wait_caught_up
 step timer enable_timer
 step cleanup cleanup
 touch "$MARK/complete"
-log "import complete: https://$SOPHOX_HOST/ is up (the Let's Encrypt certificate may take a minute more: docker compose logs traefik). The updater now catches up with the planet's age; follow it with: docker compose logs -f osm2rdf-update (in $ROOT)"
+log "import complete: https://$SOPHOX_HOST/ is up (the Let's Encrypt certificate may take a minute more: docker compose logs traefik). The data is current; follow the updater with: docker compose logs -f osm2rdf-update (in $ROOT)"

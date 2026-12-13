@@ -10,8 +10,8 @@
 # What it does: installs Docker Engine (security updates automatic), ufw, unattended-upgrades and disk/memory monitoring;
 # hardens ssh (only if a key is installed for you, so you cannot lock yourself out) and /proc; makes the system user
 # `sophox` that owns the data; clones this repo into REPO_DIR (owned by root); writes docker/.env; installs the systemd
-# units and starts sophox-import.service, which downloads the planet, builds the index, starts the stack and enables the
-# weekly index rebuild (scripts/import-planet.sh; docs/planet-import.md). Follow it with: journalctl -fu sophox-import
+# units and starts sophox-import.service, which downloads the planet, makes the updater's state, catches it up, builds the
+# index from it, starts the stack and enables the monthly reindex (scripts/import-planet.sh; docs/planet-import.md). Follow it with: journalctl -fu sophox-import
 #
 # Environment, all optional:
 #   REPO_URL=https://github.com/Sophox/sophox.git  REPO_BRANCH=main  REPO_DIR=/opt/sophox  SOPHOX_DATA=/srv/sophox
@@ -308,13 +308,29 @@ EOF
   # ---- systemd units ------------------------------------------------------------------------------------------------
   log "systemd: installing units"
   local f
-  for f in sophox.service sophox-rebuild-index.service sophox-rebuild-index.timer sophox-import.service; do
+  for f in sophox.service sophox-reindex.service sophox-reindex.timer sophox-import.service; do
     # Through tokens, so that neither value can be changed by the other's replacement; both are plain path characters
     sed -e 's|/opt/sophox|@REPO_DIR@|g' -e 's|/srv/sophox|@SOPHOX_DATA@|g' \
       -e "s|@REPO_DIR@|$REPO_DIR|g" -e "s|@SOPHOX_DATA@|$SOPHOX_DATA|g" "$REPO_DIR/docker/systemd/$f" >"/etc/systemd/system/$f"
   done
+  # An install of before the monthly reindex had the weekly in-process rebuild, which crashes at planet scale
+  # (ad-freiburg/qlever#4178): disable and remove it
+  if [[ -e /etc/systemd/system/sophox-rebuild-index.timer || -e /etc/systemd/system/sophox-rebuild-index.service ]]; then
+    log "systemd: removing the old weekly sophox-rebuild-index timer and service"
+    systemctl disable --now sophox-rebuild-index.timer >/dev/null 2>&1 || true
+    rm -f /etc/systemd/system/sophox-rebuild-index.timer /etc/systemd/system/sophox-rebuild-index.service
+  fi
   systemctl daemon-reload
   mkdir -p "$SOPHOX_DATA/import"
+  # A finished import does not run again, so it cannot enable the timer of a later version: do it here, if the state can be
+  # exported (an older state keeps no tags)
+  if [[ -e "$SOPHOX_DATA/import/complete" ]]; then
+    if [[ -e "$SOPHOX_DATA/import/state-with-tags" ]]; then
+      systemctl enable --now sophox-reindex.timer >/dev/null 2>&1 || warn "could not enable sophox-reindex.timer"
+    else
+      warn "the updater's state keeps no tags, so sophox-reindex (the monthly new index) is not enabled; the index is never compacted. See docs/planet-import.md, \"Monthly reindex\"."
+    fi
+  fi
 
   if [[ -e "$SOPHOX_DATA/import/complete" ]]; then
     log "The import is complete already; nothing more to start. Check: docker compose ps (in $REPO_DIR)"
@@ -334,8 +350,9 @@ EOF
 
 Done with the setup; the import runs by itself now. You can log out.
   Follow it:     journalctl -fu sophox-import
-  Typical time:  download 20-60 min, updater state ~35 min, index build ~4 h, then the stack starts and the updater
-                 catches up with the planet's age at about 40 times real time. Then https://$HOST/ is up.
+  Typical time:  download 20-60 min, updater state with tags ~42 min (estimate), catching the state up to the present
+                 (depends on the planet's age), index build from the state ~4 h, then the stack starts and the updater
+                 closes the gap. Then https://$HOST/ is up.
                  Its certificate (Let's Encrypt) may take a minute more after that: check with
                  docker compose logs traefik (in $REPO_DIR), or curl -sI https://$HOST/.
   If a step fails: fix the cause (the journal says which), then  systemctl start sophox-import  (done steps are skipped).
