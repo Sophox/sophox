@@ -45,8 +45,9 @@ log() { echo "$(date -Is) $*"; }
 die() { log "$*"; exit 1; }
 qexec() { "${COMPOSE[@]}" exec -T qlever "$@"; }
 
-# Only one rebuild at a time (a timer run and a manual one, for instance).
-exec 9>"${TMPDIR:-/tmp}/sophox-rebuild-index.lock"
+# Only one rebuild at a time (a timer run and a manual one, for instance). Not in /tmp: the unit has a private /tmp, so a
+# manual run would lock another file. /run/lock is shared.
+exec 9>/run/lock/sophox-rebuild-index.lock
 flock -n 9 || die "Another rebuild is running"
 
 # Wait (bounded) until the server answers: after a boot the index may still be loading.
@@ -69,7 +70,7 @@ req = urllib.request.Request("http://localhost:7001/", data=b"update=INSERT+DATA
     "Content-Type": "application/x-www-form-urlencoded"})
 d = json.load(urllib.request.urlopen(req))["operations"][0]["delta-triples"]["after"]
 print(d["inserted"], d["deleted"])'
-# Starts the rebuild and waits for the answer (no timeout). Prints the response; exits 3 on an HTTP error (QLever answered: the rebuild is over and failed).
+# Starts the rebuild and waits for the answer (no timeout). Prints the response; exits 3 on an HTTP error that says this rebuild failed (not 429: another rebuild is running, which is not ours to clean up).
 REBUILD_PY='
 import os, sys, urllib.error, urllib.request
 req = urllib.request.Request("http://localhost:7001/", data=b"cmd=rebuild-index", headers={
@@ -79,7 +80,7 @@ try:
     print(" ".join(urllib.request.urlopen(req).read().decode().split()))
 except urllib.error.HTTPError as e:
     print("HTTP %d: %s" % (e.code, e.read().decode()[:500]))
-    sys.exit(3)'
+    sys.exit(1 if e.code == 429 else 3)'
 
 # Prints "<inserted> <deleted>", or dies if the server cannot be asked or answers nonsense.
 delta() {
@@ -132,9 +133,15 @@ response="$(qexec python3 -c "$REBUILD_PY")" || rc=$?
 if ((rc == 3)); then
   # QLever answered with an error, so it is no longer writing: its rebuild.<time>.tmp (hundreds of GB on the planet) is garbage
   log "Rebuild failed: $response"
+  # QLever swaps by moving the old index to previous.* and then the new files out of rebuild.*.tmp; if the second move
+  # failed, the new index is in the tmp directory and must not be deleted.
   # shellcheck disable=SC2016 # as above
   left="$(qexec bash -c 'for d in /data/rebuild.*.tmp; do [ -d "$d" ] && echo "$d"; done; true')" || left=""
-  if [[ -n "$left" ]]; then
+  # shellcheck disable=SC2016 # as above
+  prev="$(qexec bash -c 'ls -d /data/previous.* 2>/dev/null; true')" || prev="x"
+  if [[ -n "$prev" ]]; then
+    log "WARNING: the swap failed midway: the old index is in $prev and the new one may be in ${left:-rebuild.*.tmp}. Nothing deleted; a human must look."
+  elif [[ -n "$left" ]]; then
     log "Removing the failed rebuild's directory: $left"
     # shellcheck disable=SC2086 # the names have no spaces
     qexec rm -rf $left || log "Could not remove $left"

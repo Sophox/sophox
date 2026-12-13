@@ -8,7 +8,7 @@ Requires=docker.service
 Type=oneshot
 # scripts/install.sh installs this file with the paths of its REPO_DIR; edit them only if you move the repo.
 WorkingDirectory=/opt/sophox
-# The script's lock file in /tmp is then not a predictable name in the shared /tmp.
+# Scratch files are private to the run (the lock is in /run/lock, shared with manual runs).
 PrivateTmp=yes
 ExecStart=/opt/sophox/scripts/rebuild-index.sh
 # About 20 minutes per 10 billion triples on fast NVMe; leave room for a slow disk.

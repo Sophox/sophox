@@ -107,6 +107,7 @@ if [[ "$env_mode" == '600 root' ]]; then log "ok   docker/.env is mode 600 and r
 check "daemon.json has live-restore" grep -q '"live-restore": true' /etc/docker/daemon.json
 check "unattended-upgrades covers Docker's origin" grep -q 'origin=Docker' /etc/apt/apt.conf.d/52sophox-docker-upgrades
 check "Docker's packages are not held" bash -c '! apt-mark showhold | grep -q docker'
+check "docker-ce is pinned to its major.minor" grep -qE "^Pin: version [0-9]+:[0-9]+\.[0-9]+\.\*$" /etc/apt/preferences.d/sophox-docker
 check "Traefik's state is in a sophox-owned directory of mode 700" bash -c "[[ \$(sudo stat -c '%a %U' $DATA/acme) == '700 sophox' ]]"
 check "Traefik runs as sophox, not root" bash -c "[[ \$(sudo docker inspect -f '{{.Config.User}}' sophox-traefik-1) != ''  && \$(sudo docker inspect -f '{{.Config.User}}' sophox-traefik-1) != root ]]"
 check "the index belongs to sophox" bash -c "[[ \$(stat -c %U $DATA/index/sophox.index.pso) == sophox ]]"

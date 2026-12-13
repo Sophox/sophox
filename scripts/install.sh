@@ -54,6 +54,10 @@ set_env() { # file key value
     END { if (!done) print key "=" ENVIRON["VALUE"] }' "$1" >"$new"
   mv "$new" "$1"
 }
+# Writes the text to a file unless it is there already
+write_if_changed() { # file text
+  [[ "$(cat "$1" 2>/dev/null || true)" == "$2" ]] || printf '%s\n' "$2" >"$1"
+}
 # The value of KEY in a dotenv file (the last such line), or nothing
 env_val() { # file key
   { grep -E "^$2=" "$1" 2>/dev/null || true; } | tail -n1 | cut -d= -f2-
@@ -141,16 +145,36 @@ EOF
   else
     log "docker: already installed with compose and buildx; kept"
   fi
-  # Docker gets its security fixes from unattended-upgrades (containerd.io bundles runc); live-restore keeps the containers
-  # running while dockerd is replaced. An earlier install held these packages: release them.
+  # Docker's patch releases (security fixes; containerd.io bundles runc) come from unattended-upgrades. live-restore keeps
+  # the containers running while dockerd is replaced, but only for patch releases, so docker-ce is pinned to the
+  # installed major.minor: a new release is installed on purpose. Without live-restore, an upgrade would stop QLever
+  # (up to 30 min to reload), so the packages stay held.
   local p
-  for p in docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin; do
-    ! dpkg -s "$p" >/dev/null 2>&1 || apt-mark unhold "$p" >/dev/null
-  done
-  # download.docker.com's Release files say "Origin: Docker" (Ubuntu and Debian)
-  cat >/etc/apt/apt.conf.d/52sophox-docker-upgrades <<'EOF'
-Unattended-Upgrade::Origins-Pattern { "origin=Docker"; };
-EOF
+  if grep -q live-restore /etc/docker/daemon.json; then
+    for p in docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin; do
+      ! dpkg -s "$p" >/dev/null 2>&1 || apt-mark unhold "$p" >/dev/null
+    done
+    # download.docker.com's Release files say "Origin: Docker" (Ubuntu and Debian)
+    write_if_changed /etc/apt/apt.conf.d/52sophox-docker-upgrades 'Unattended-Upgrade::Origins-Pattern { "origin=Docker"; };'
+    # 5:29.1.3-1~ubuntu.24.04~noble -> 5:29.1.*
+    local dver
+    dver="$(dpkg-query -W -f '${Version}' docker-ce 2>/dev/null | sed -n 's/^\([0-9]*:[0-9]*\.[0-9]*\)\..*/\1/p')"
+    if [[ -n "$dver" ]]; then
+      write_if_changed /etc/apt/preferences.d/sophox-docker "# Written by scripts/install.sh. Patch releases of Docker install by themselves (live-restore keeps the containers
+# running); a new release (major.minor) does not. To move to one: remove or edit this pin, apt upgrade, and expect the
+# containers to restart. A run of install.sh then pins the new release.
+Package: docker-ce docker-ce-cli
+Pin: version $dver.*
+Pin-Priority: 1001"
+    else
+      warn "could not read the version of docker-ce; Docker is not pinned to its release"
+    fi
+  else
+    for p in docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin; do
+      ! dpkg -s "$p" >/dev/null 2>&1 || apt-mark hold "$p" >/dev/null
+    done
+    warn "Docker stays held and gets no automatic upgrades: /etc/docker/daemon.json has no live-restore, so an upgrade would stop all containers. Add \"live-restore\": true to it and run systemctl reload docker; then run this script again to enable the upgrades."
+  fi
   systemctl enable docker >/dev/null 2>&1 || true
   # A running Docker (a re-run, a host that had it) is restarted only for a daemon.json that was just written.
   if [[ -n "$docker_conf_new" ]]; then systemctl restart docker; else systemctl start docker; fi
@@ -356,7 +380,6 @@ harden_ssh() {
 PasswordAuthentication no
 KbdInteractiveAuthentication no
 PermitRootLogin prohibit-password
-MaxAuthTries 3
 EOF
   if /usr/sbin/sshd -t; then
     systemctl try-reload-or-restart ssh 2>/dev/null || systemctl try-reload-or-restart sshd 2>/dev/null || warn "could not reload ssh; the new settings apply at its next restart"

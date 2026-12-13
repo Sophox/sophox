@@ -12,7 +12,7 @@ This page is the reference for what the scripts do, and for doing it by hand. Se
 
 `scripts/install.sh HOST EMAIL` (root, safe to run again):
 
-- installs Docker Engine, Buildx and Compose from Docker's apt repository and keeps them current through `unattended-upgrades` (a drop-in adds Docker's apt origin), with log rotation and `live-restore` in `/etc/docker/daemon.json` (a Docker upgrade does not stop the containers); installs `ufw` (ssh, 80, 443), `unattended-upgrades`, `smartmontools` and `rasdaemon`;
+- installs Docker Engine, Buildx and Compose from Docker's apt repository and installs their patch releases through `unattended-upgrades` (a drop-in adds Docker's apt origin; `/etc/apt/preferences.d/sophox-docker` pins the installed major.minor, so a new release is installed on purpose), with log rotation and `live-restore` in `/etc/docker/daemon.json` (a patch upgrade does not stop the containers; without `live-restore` in an existing file the packages stay held); installs `ufw` (ssh, 80, 443), `unattended-upgrades`, `smartmontools` and `rasdaemon`;
 - turns off ssh passwords (`/etc/ssh/sshd_config.d/10-sophox.conf`) only if the account that runs it (root, or the `sudo` user) has a key in its `authorized_keys`, so it cannot lock you out; otherwise it warns, naming the accounts that do have keys. `ufw` allows the ports `sshd` listens on (22 by default), 80 and 443;
 - mounts `/proc` with `hidepid=2,gid=procview` and puts `systemd-logind`, `polkit` and the user who ran `sudo` in group `procview` (see [Access token](#access-token)); root sees all processes anyway;
 - makes the system user `sophox` (UID from 1200, never 999, which is the QLever image's own user; not in the `docker` group), which owns the data (`SOPHOX_DATA`, default `/srv/sophox`, with `acme/` for Traefik's certificates, mode 700): QLever and the updater run as it. Root runs docker and the import, and owns the repo, which it clones with the `wikidata-query-gui` submodule into `REPO_DIR` (default `/opt/sophox`). It writes `docker/.env` (host, e-mail, a fresh `QLEVER_ACCESS_TOKEN`, paths, the user's UID/GID; mode 600, root's, never overwritten) and installs the systemd units from `docker/systemd/`. On a second run it refuses a different `SOPHOX_DATA` or `REPO_DIR` than the installed ones, and does not update the repo while the import runs;
@@ -175,7 +175,7 @@ An updater that finds `halted` refuses to start (Compose restarting it does not 
 
 `update` never logs the token: `ureq`, which logs the bytes of requests at trace level, is held to info whatever `RUST_LOG` says.
 
-Start everything at boot: `systemctl enable --now sophox.service` (the import does it; `install.sh` has put the unit in `/etc/systemd/system/` with the right paths). Each boot then runs `docker compose --profile updater up -d --build`, which rebuilds only what changed. Upgrading is `git pull`, then `systemctl restart sophox.service`.
+Start everything at boot: `systemctl enable --now sophox.service` (the import does it; `install.sh` has put the unit in `/etc/systemd/system/` with the right paths). Each boot then runs `docker compose --profile updater up -d --build`, which rebuilds only what changed. Upgrading is running the install command again (it updates the repo, units and host settings), then `docker compose --profile updater build --pull` and `systemctl restart sophox.service` (see the README).
 
 ## 6. Check it (and free the disk)
 
