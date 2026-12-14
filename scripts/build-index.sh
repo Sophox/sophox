@@ -40,6 +40,9 @@
 #   DOCKER_RUN_OPTS=           extra options for every `docker run` here, both containers in streaming mode, split at
 #                              spaces: e.g. "--label job=index --cpus 20 --memory 100g". A limit is per container, so
 #                              --memory caps qlever-index and, separately, parse or export
+#   WIKI_DIR=                  the cache of `osm2rdf wiki` (docs/design.md, "The OSM wiki's items"): if WIKI_DIR/wiki.ttl exists, it
+#                              is a second input of the index, so a new index has the wiki's items (the follower keeps QLever
+#                              current from there). Unset or no file: no wiki items in the index
 #   OSM2RDF_IMAGE=sophox/osm2rdf:local   the image of `osm2rdf parse` and `export` (streaming modes)
 #   NODE_CACHE_DIR=            where parse keeps its node locations (streaming mode): about 55 GB for the planet.
 #                              Default: a directory in INDEX_DIR. Its file osm2rdf-nodes.cache is deleted at the end, also in
@@ -89,6 +92,15 @@ read -r -a EXTRA_OPTS <<<"${DOCKER_RUN_OPTS:-}"
 # IRIs that are an ID prefix followed by digits are stored in the ID itself, with no vocabulary entry.
 ENCODE_AS_ID="https://www.openstreetmap.org/node/ https://www.openstreetmap.org/way/ https://www.openstreetmap.org/relation/ https://www.openstreetmap.org/geom/way/ https://www.openstreetmap.org/geom/relation/"
 
+# The wiki's items, one Turtle file with its own prefix block, read in the same container as a second, small input (no -p)
+WIKI_DIR="${WIKI_DIR:-}"
+WIKI_MOUNT=() WIKI_INPUT=""
+if [[ -n "$WIKI_DIR" && -s "$WIKI_DIR/wiki.ttl" ]]; then
+  WIKI_MOUNT=(-v "$(cd "$WIKI_DIR" && pwd):/wiki:ro")
+  WIKI_INPUT=" -f /wiki/wiki.ttl -F ttl"
+  echo "Adding the wiki's items from $WIKI_DIR/wiki.ttl"
+fi
+
 # The qlever-index command, without its inputs, which `$1` gives
 qlever_command() {
   echo "{ \"num-triples-per-batch\": $TRIPLES_PER_BATCH }" >"$INDEX_DIR/sophox.settings.json"
@@ -121,10 +133,10 @@ if [[ -z "$STREAM" ]]; then
     exit 1
   fi
 
-  cmd="$(qlever_command "$inputs")"
+  cmd="$(qlever_command "$inputs$WIKI_INPUT")"
   echo "Indexing ${#files[@]} files from $TTL_DIR into $INDEX_DIR (log: $INDEX_DIR/sophox.index-log.txt)"
   docker run --rm -u "$RUN_USER" --ulimit "nofile=$NOFILE:$NOFILE" ${EXTRA_OPTS[@]+"${EXTRA_OPTS[@]}"} \
-    -v "$TTL_DIR:/ttl:ro" -v "$INDEX_DIR:/data" -w /data "$QLEVER_IMAGE" -c "$cmd" | show
+    -v "$TTL_DIR:/ttl:ro" ${WIKI_MOUNT[@]+"${WIKI_MOUNT[@]}"} -v "$INDEX_DIR:/data" -w /data "$QLEVER_IMAGE" -c "$cmd" | show
   test -s "$INDEX_DIR/sophox.index.pso" || { echo "Index build failed" >&2; exit 1; }
   exit 0
 fi
@@ -199,7 +211,7 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-cmd="$(qlever_command " -f /stream/ttl.fifo -F ttl -p true")"
+cmd="$(qlever_command " -f /stream/ttl.fifo -F ttl -p true$WIKI_INPUT")"
 echo "Converting $SOURCE_NAME and indexing the stream into $INDEX_DIR (logs: sophox.parse-log.txt, sophox.index-log.txt)"
 
 # `sh` opens the FIFO as stdout, then becomes osm2rdf: a write error (the reader is gone) fails it, and its exit status is the container's.
@@ -219,7 +231,7 @@ fi
 PARSE_PID=$!
 (
   docker run --rm --name "$RUN-qlever" --label "$LABEL" -u "$RUN_USER" --ulimit "nofile=$NOFILE:$NOFILE" \
-    ${EXTRA_OPTS[@]+"${EXTRA_OPTS[@]}"} -v "$FIFO_DIR:/stream" -v "$INDEX_DIR:/data" -w /data "$QLEVER_IMAGE" -c "$cmd" | show
+    ${EXTRA_OPTS[@]+"${EXTRA_OPTS[@]}"} -v "$FIFO_DIR:/stream" ${WIKI_MOUNT[@]+"${WIKI_MOUNT[@]}"} -v "$INDEX_DIR:/data" -w /data "$QLEVER_IMAGE" -c "$cmd" | show
 ) &
 QLEVER_PID=$!
 

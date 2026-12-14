@@ -17,7 +17,8 @@
 #   REPO_URL=https://github.com/Sophox/sophox.git  REPO_BRANCH=main  REPO_DIR=/opt/sophox  SOPHOX_DATA=/srv/sophox
 #   Written to docker/.env when set (first install only; see docker/.env.example): ACME_CA_SERVER, TRAEFIK_BIND,
 #     TRAEFIK_HTTP_PORT, TRAEFIK_HTTPS_PORT, QLEVER_MEMORY_FOR_QUERIES, QLEVER_CACHE_MAX_SIZE,
-#     QLEVER_CACHE_MAX_SIZE_SINGLE_ENTRY, QLEVER_PARALLEL_QUERIES, QLEVER_TIMEOUT, QLEVER_KEEP_PREVIOUS_INDEX
+#     QLEVER_CACHE_MAX_SIZE_SINGLE_ENTRY, QLEVER_PARALLEL_QUERIES, QLEVER_TIMEOUT, QLEVER_KEEP_PREVIOUS_INDEX, WIKI_API_URL
+#     (the OSM wiki's API for its Wikibase items; `off` leaves them out)
 #   Passed on to the import in /etc/sophox/import.env (a run with any of these sets them and keeps the others that
 #     are there): PLANET_URL, PLANET_FILE (use this local file instead of downloading; it is never deleted),
 #     STXXL_MEMORY, EXTRA_PARSE_FLAGS, QLEVER_WAIT_MINUTES, REPLICATION_URL and REPLICATION_SEQUENCE (for init-state, for
@@ -274,6 +275,8 @@ $nrconf{override_rc}{qr(^sophox)} = 0;'
   mkdir -p "$REPO_DIR" "$SOPHOX_DATA"
   chown sophox:sophox "$SOPHOX_DATA"
   # Traefik runs as sophox and keeps its certificates here; it makes acme.json (mode 600) itself
+  mkdir -p "$SOPHOX_DATA/wiki"
+  chown "$SUID:$SGID" "$SOPHOX_DATA/wiki"
   mkdir -p "$SOPHOX_DATA/acme"
   chown "$SUID:$SGID" "$SOPHOX_DATA/acme"
   chmod 700 "$SOPHOX_DATA/acme"
@@ -310,7 +313,7 @@ $nrconf{override_rc}{qr(^sophox)} = 0;'
     set_env "$tmp" SOPHOX_GID "$SGID"
     local k
     for k in ACME_CA_SERVER TRAEFIK_BIND TRAEFIK_HTTP_PORT TRAEFIK_HTTPS_PORT QLEVER_MEMORY_FOR_QUERIES QLEVER_CACHE_MAX_SIZE \
-      QLEVER_CACHE_MAX_SIZE_SINGLE_ENTRY QLEVER_PARALLEL_QUERIES QLEVER_TIMEOUT QLEVER_KEEP_PREVIOUS_INDEX; do
+      QLEVER_CACHE_MAX_SIZE_SINGLE_ENTRY QLEVER_PARALLEL_QUERIES QLEVER_TIMEOUT QLEVER_KEEP_PREVIOUS_INDEX WIKI_API_URL; do
       [[ -z "${!k:-}" ]] || set_env "$tmp" "$k" "${!k}"
     done
     chmod 600 "$tmp"
@@ -324,7 +327,7 @@ $nrconf{override_rc}{qr(^sophox)} = 0;'
   mkdir -p /etc/sophox
   touch /etc/sophox/import.env
   local k
-  for k in PLANET_URL PLANET_FILE STXXL_MEMORY EXTRA_PARSE_FLAGS QLEVER_WAIT_MINUTES REPLICATION_URL REPLICATION_SEQUENCE SOPHOX_SKIP_BUILD; do
+  for k in PLANET_URL PLANET_FILE STXXL_MEMORY EXTRA_PARSE_FLAGS QLEVER_WAIT_MINUTES REPLICATION_URL REPLICATION_SEQUENCE SOPHOX_SKIP_BUILD WIKI_API_URL; do
     if [[ -n "${!k:-}" ]]; then
       { grep -v "^$k=" /etc/sophox/import.env || true; } >/etc/sophox/import.env.new
       printf '%s="%s"\n' "$k" "${!k}" >>/etc/sophox/import.env.new

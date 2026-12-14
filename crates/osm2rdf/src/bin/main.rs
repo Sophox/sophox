@@ -1,5 +1,5 @@
 use clap::Parser;
-use osm2rdf::{Args, Command, STDOUT, export, parser, update};
+use osm2rdf::{Args, Command, STDOUT, export, parser, update, wiki};
 
 fn main() -> anyhow::Result<()> {
     let env = env_logger::Env::default().filter_or(env_logger::DEFAULT_FILTER_ENV, "osm2rdf=info");
@@ -25,6 +25,7 @@ fn main() -> anyhow::Result<()> {
         Command::InitState(args) => update::init_state(&args)?,
         Command::Update(args) => update::update(&args)?,
         Command::CatchUp(args) => update::catch_up(&args)?,
+        Command::Wiki(args) => wiki::run(&args)?,
         Command::Export(args) => {
             // Stdout may be the Turtle
             let stats = export::export(&args)?;
