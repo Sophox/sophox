@@ -36,6 +36,7 @@ When it prints `import complete`, `https://sophox.org/` is up and its data is cu
 ## What runs afterwards
 
 - **Minutely updates.** The `osm2rdf-update` container applies each OSM diff to QLever.
+- **The OSM wiki's data items.** The `osm2rdf-wiki` container keeps the wiki's Wikibase items and properties (`osmd:`, `osmdt:`, ...) in QLever, polling the wiki's recent changes every minute, and a cache in `$SOPHOX_DATA/wiki` that the first import and every monthly reindex put into the index. If the wiki cannot be reached it logs and retries; nothing else depends on it. `WIKI_API_URL=off` in `docker/.env` (or in the environment of `install.sh`) disables it. Run by hand: `osm2rdf wiki sync --dir DIR` (the cache only) and `osm2rdf wiki follow --dir DIR --sparql-url URL`; see [docs/design.md](docs/design.md).
 - **Monthly new index.** QLever keeps updates in a delta that every query has to merge in, and the delta grows by the minute. `sophox-reindex.timer` runs `scripts/reindex.sh` on the first Sunday of the month at 03:00 UTC (Saturday night in US Eastern): it stops the updater, makes a new index from the updater's state while the old QLever goes on answering (from data that is a few hours old by the end), then restarts QLever on the new index. The only outage is that restart, a few minutes (an estimate, not measured). It needs the disk of the live index, the state and the build's peak: about 2 TB for the planet (estimate), and takes 4-6 hours (estimate). QLever's own in-process rebuild crashes at planet scale ([ad-freiburg/qlever#4178](https://github.com/ad-freiburg/qlever/issues/4178)), so it is not used.
 - **Security.** Unattended security updates; Docker's minor and patch releases install automatically (`live-restore` keeps the containers running); a new major version of Docker is installed on purpose, see `/etc/apt/preferences.d/sophox-docker`. Traefik runs as the unprivileged `sophox` user. Only Traefik publishes ports (80 and 443). Other users' processes are hidden (`/proc` with `hidepid=2`, group `procview`): the user who ran the installer with `sudo` is in the group and sees everything after logging in again; add other administrators with `usermod -aG procview NAME`, as the QLever token is on a command line.
 
@@ -46,7 +47,7 @@ As root:
 ```bash
 cd /opt/sophox
 docker compose --env-file docker/qlever.env --env-file docker/.env -f docker/compose.yml --profile updater ps
-docker compose --env-file docker/qlever.env --env-file docker/.env -f docker/compose.yml --profile updater logs -f osm2rdf-update
+docker compose --env-file docker/qlever.env --env-file docker/.env -f docker/compose.yml --profile updater logs -f osm2rdf-update osm2rdf-wiki
 journalctl -u sophox-reindex          # the monthly new index
 ```
 

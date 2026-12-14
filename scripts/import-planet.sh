@@ -7,7 +7,7 @@
 # $SOPHOX_DATA/import/complete is written, and the unit then no longer starts. After a failure, fix the cause and run
 #   systemctl start sophox-import
 # To redo a step, delete its .done file. The steps are those of docs/planet-import.md:
-#   images -> download -> init-state -> catch-up -> index -> start -> caught-up -> timer -> cleanup
+#   images -> download -> init-state -> catch-up -> wiki -> index -> start -> caught-up -> timer -> cleanup
 # The index is made from the updater's state, not from the planet file: init-state keeps the tags, catch-up brings the state
 # to the present (so that the index is current when it starts, and the planet file, 96 GB, can be deleted before the build),
 # and `osm2rdf export` streams the state into qlever-index. The updater then only has the last hours to apply.
@@ -25,6 +25,8 @@
 #   REPLICATION_URL, REPLICATION_SEQUENCE  for a test with a small file: the replication stream and the sequence that
 #                                the file is up to (osm2rdf init-state --replication-url, --sequence). The stream is also
 #                                the one the caught-up check compares with; without it, it is the planet's minutely one
+#   WIKI_API_URL=                the OSM wiki's API for its Wikibase items (default https://wiki.openstreetmap.org/w/api.php);
+#                                `off` leaves the wiki's items out (the osm2rdf-wiki service reads docker/.env for the same name)
 #   SOPHOX_SKIP_BUILD=1          do not build the images; fail if they are not there (CI loads them from a cache)
 set -euo pipefail
 
@@ -139,6 +141,18 @@ osm2rdf() {
     sophox/osm2rdf:local "$@"
 }
 
+# --- b2. the wiki's items: the cache that build-index.sh adds to the index (docs/design.md). The wiki being down is only a
+# warning: the index is then made without them, and the follower (osm2rdf-wiki) fills the cache and QLever when it can.
+# The step is repeatable (delete import/wiki.done); WIKI_API_URL=off skips it.
+wiki_items() {
+  mkdir -p "$SOPHOX_DATA/wiki"
+  chown "$SUID:$SGID" "$SOPHOX_DATA/wiki"
+  local env=()
+  [[ -z "${WIKI_API_URL+x}" ]] || env=(-e "WIKI_API_URL=$WIKI_API_URL")
+  docker run --rm -u "$SUID:$SGID" ${env[@]+"${env[@]}"} -v "$SOPHOX_DATA/wiki:/wiki" sophox/osm2rdf:local wiki sync --dir /wiki ||
+    log "WARNING: the wiki's items could not be downloaded; the index is made without what is missing, and osm2rdf-wiki adds it later"
+}
+
 # --- c. updater state, with tags (they are what `export` makes the index from) ----------------------------------------
 init_state() {
   # This step runs only when there is no finished state, so what is in the directory is left over from a failed run
@@ -186,7 +200,7 @@ build_index() {
   # EXTRA_PARSE_FLAGS is split at spaces on purpose
   # shellcheck disable=SC2086
   RUN_USER="$SUID:$SGID" STXXL_MEMORY="$STXXL_MEMORY" \
-    scripts/build-index.sh --from-state "$SOPHOX_DATA/state" --add-rel-loc="$add_rel_loc" --max-geometry-bytes "$max_geometry_bytes" \
+    WIKI_DIR="$SOPHOX_DATA/wiki" scripts/build-index.sh --from-state "$SOPHOX_DATA/state" --add-rel-loc="$add_rel_loc" --max-geometry-bytes "$max_geometry_bytes" \
     $EXTRA_PARSE_FLAGS "$SOPHOX_DATA/index"
   # The script's own files (logs, settings) are root's; the index and its directory must be sophox's
   chown -R "$SUID:$SGID" "$SOPHOX_DATA/index"
@@ -272,6 +286,7 @@ step images build_images
 step download download
 step init-state init_state
 step catch-up catch_up
+step wiki wiki_items
 step index build_index
 step start start_stack
 step caught-up wait_caught_up

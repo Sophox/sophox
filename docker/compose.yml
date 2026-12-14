@@ -219,6 +219,42 @@ services:
     oom_score_adj: 100
     logging: *logging
 
+  osm2rdf-wiki:
+    # Keeps the OSM wiki's Wikibase items (`osmd:`) in QLever and in the cache that every new index is made with
+    # (docs/design.md). The wiki being down only makes it log and retry; the OSM updater does not depend on it.
+    # WIKI_API_URL (docker/.env): unset is the OSM wiki, `off` makes this container idle.
+    profiles: [updater]
+    image: sophox/osm2rdf:local
+    build:
+      context: ..
+      dockerfile: docker/rust.Dockerfile
+      target: osm2rdf
+    restart: unless-stopped
+    init: true
+    <<: *hardening
+    read_only: true
+    user: "${SOPHOX_UID:-1000}:${SOPHOX_GID:-1000}"
+    command:
+      - wiki
+      - follow
+      - --dir
+      - /data/wiki
+      - --sparql-url
+      - http://qlever:7001/
+      - --access-token-env
+      - QLEVER_ACCESS_TOKEN
+    environment:
+      QLEVER_ACCESS_TOKEN: ${QLEVER_ACCESS_TOKEN:?set QLEVER_ACCESS_TOKEN in docker/.env}
+      WIKI_API_URL: ${WIKI_API_URL-https://wiki.openstreetmap.org/w/api.php}
+      RUST_LOG: info
+    volumes:
+      - ${SOPHOX_DATA:?set SOPHOX_DATA in docker/.env}/wiki:/data/wiki
+    networks: [backend]
+    depends_on:
+      qlever: { condition: service_started }
+    oom_score_adj: 100
+    logging: *logging
+
   gui:
     # The query GUI and Map Editor: static files served by nginx.
     image: sophox/gui:local

@@ -15,6 +15,7 @@ pub mod str_builder;
 pub mod update;
 pub mod utils;
 pub mod way_data;
+pub mod wiki;
 pub mod wkt;
 pub mod writer;
 
@@ -135,6 +136,8 @@ pub enum Command {
     /// and the marker that makes `update` go on with the next diff. The state must keep tags (the default of
     /// `init-state`), and be up to date (see `catch-up`). The state's files are locked while it runs.
     Export(export::ExportArgs),
+    /// Keep the OSM wiki's Wikibase items and properties (`osmd:`) in QLever (see [`wiki`]).
+    Wiki(wiki::WikiArgs),
 }
 
 /// The output that stands for stdout.
