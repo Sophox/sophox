@@ -188,6 +188,12 @@ APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "1";
 EOF
   systemctl enable --now unattended-upgrades >/dev/null 2>&1 || warn "could not enable unattended-upgrades"
+  # needrestart restarts the services that use an upgraded library (libc, openssl) after the nightly upgrade, Sophox's
+  # oneshot units too: that would stop a monthly reindex hours into its build. They run their programs anew each time.
+  if [[ -d /etc/needrestart/conf.d ]]; then
+    write_if_changed /etc/needrestart/conf.d/sophox.conf '# Written by scripts/install.sh: never restart the Sophox units
+$nrconf{override_rc}{qr(^sophox)} = 0;'
+  fi
   systemctl enable --now smartmontools >/dev/null 2>&1 || warn "smartd did not start (no SMART-capable disk, or a virtual machine)"
   systemctl enable --now rasdaemon >/dev/null 2>&1 || warn "rasdaemon did not start (no hardware error reporting, or a virtual machine)"
 
