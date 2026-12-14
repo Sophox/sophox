@@ -1293,9 +1293,9 @@ dependencies = [
 
 [[package]]
 name = "osmflow-state"
-version = "0.2.0"
+version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eb44594aeb687950d9c66eef40c987f9e526644498fc53d37db87fecb003f695"
+checksum = "dd16058ea3b3924901d63dc3b7c7cd0c9ce433d0f9bc4a707d31140a1b87b515"
 dependencies = [
  "crossbeam-channel",
  "ctrlc",
