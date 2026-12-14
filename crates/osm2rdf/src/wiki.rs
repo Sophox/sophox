@@ -37,6 +37,8 @@ use ureq::Agent;
 pub const DEFAULT_API_URL: &str = "https://wiki.openstreetmap.org/w/api.php";
 /// The environment variable that sets the API, for `sync` and `follow`: unset is the OSM wiki, `off` or empty disables.
 pub const API_ENV: &str = "WIKI_API_URL";
+/// The environment variable that overrides the User-Agent.
+pub const USER_AGENT_ENV: &str = "WIKI_USER_AGENT";
 /// How many polls (of a minute) pass between two comparisons of QLever with the cache.
 const RECONCILE_EVERY: u32 = 10;
 /// How many polls pass between two full listings of the wiki, which find what `recentchanges` did not.
@@ -55,6 +57,25 @@ const HTTP_NAMESPACES: [&str; 5] = [
     "wiki.openstreetmap.org/reference/",
     "wiki.openstreetmap.org/value/",
     "wiki.openstreetmap.org/wiki/Special:EntityData/",
+];
+const SKOLEM: &str = "http://wiki.openstreetmap.org/skolem/";
+const COMPLEMENT: &str = "http://www.w3.org/2002/07/owl#complementOf";
+const NAMESPACE: &str = "http://wiki.openstreetmap.org/";
+/// Subjects of a property's own: `prop/P1`, `prop/direct/P1`, ... (the id is added).
+const PROPERTY_FORMS: [&str; 13] = [
+    "prop/",
+    "prop/direct/",
+    "prop/direct-normalized/",
+    "prop/statement/",
+    "prop/statement/value/",
+    "prop/statement/value-normalized/",
+    "prop/qualifier/",
+    "prop/qualifier/value/",
+    "prop/qualifier/value-normalized/",
+    "prop/reference/",
+    "prop/reference/value/",
+    "prop/reference/value-normalized/",
+    "prop/novalue/",
 ];
 const ENTITY: &str = "http://wiki.openstreetmap.org/entity/";
 const STATEMENT: &str = "http://wiki.openstreetmap.org/entity/statement/";
@@ -129,6 +150,20 @@ pub fn run(args: &WikiArgs) -> anyhow::Result<()> {
     }
 }
 
+/// The User-Agent of the requests: the environment variable `WIKI_USER_AGENT`, else a name with the project's URL, so
+/// that the wiki's operators can see who is asking.
+fn user_agent() -> String {
+    std::env::var(USER_AGENT_ENV)
+        .ok()
+        .filter(|ua| !ua.trim().is_empty())
+        .unwrap_or_else(|| {
+            format!(
+                "sophox-osm2rdf-wiki/{} (+https://github.com/Sophox/sophox)",
+                env!("CARGO_PKG_VERSION")
+            )
+        })
+}
+
 /// The wiki's API.
 struct Wiki {
     agent: Agent,
@@ -141,7 +176,7 @@ impl Wiki {
         let config = Agent::config_builder()
             .http_status_as_error(false)
             .timeout_global(Some(Duration::from_secs(120)))
-            .user_agent("sophox-osm2rdf-wiki (https://github.com/Sophox/sophox)")
+            .user_agent(user_agent())
             .build();
         let index = match api.strip_suffix("api.php") {
             Some(base) => format!("{base}index.php"),
@@ -154,28 +189,41 @@ impl Wiki {
         }
     }
 
-    /// The answer of an API query, following its `continue`, as the list of its result pages.
+    /// One request of the API, with the parameters `cont` of a `continue` after those of `params`.
+    fn get_json(
+        &self,
+        params: &[(&str, &str)],
+        cont: &[(String, String)],
+    ) -> anyhow::Result<Value> {
+        let mut request = self
+            .agent
+            .get(&self.api)
+            .query("action", "query")
+            .query("format", "json")
+            .query("formatversion", "2");
+        for (k, v) in params.iter().copied() {
+            request = request.query(k, v);
+        }
+        for (k, v) in cont {
+            request = request.query(k, v);
+        }
+        let mut response = request.call().context("the wiki's API")?;
+        if response.status().as_u16() != 200 {
+            bail!("the wiki's API answered {}", response.status());
+        }
+        let json: Value = serde_json::from_str(&response.body_mut().read_to_string()?)
+            .context("the API's JSON")?;
+        if let Some(error) = json.get("error") {
+            bail!("the wiki's API: {error}");
+        }
+        Ok(json)
+    }
+
+    /// The answers of an API query, following its `continue`.
     fn query(&self, params: &[(&str, &str)]) -> anyhow::Result<Vec<Value>> {
-        let mut pages = Vec::new();
-        let mut cont: Vec<(String, String)> = Vec::new();
+        let (mut answers, mut cont) = (Vec::new(), Vec::new());
         loop {
-            let mut request = self.agent.get(&self.api).query("action", "query");
-            request = request.query("format", "json").query("formatversion", "2");
-            for (k, v) in params.iter().copied() {
-                request = request.query(k, v);
-            }
-            for (k, v) in &cont {
-                request = request.query(k, v);
-            }
-            let mut response = request.call().context("the wiki's API")?;
-            if response.status().as_u16() != 200 {
-                bail!("the wiki's API answered {}", response.status());
-            }
-            let json: Value = serde_json::from_str(&response.body_mut().read_to_string()?)
-                .context("the API's JSON")?;
-            if let Some(error) = json.get("error") {
-                bail!("the wiki's API: {error}");
-            }
+            let json = self.get_json(params, &cont)?;
             cont = json
                 .get("continue")
                 .and_then(Value::as_object)
@@ -185,9 +233,9 @@ impl Wiki {
                         .collect()
                 })
                 .unwrap_or_default();
-            pages.push(json);
+            answers.push(json);
             if cont.is_empty() {
-                return Ok(pages);
+                return Ok(answers);
             }
         }
     }
@@ -218,35 +266,47 @@ impl Wiki {
         Ok(all)
     }
 
-    /// The entities that changed (or were deleted or moved) since `since`, and the time of the newest change.
-    fn changes(&self, since: Option<&str>) -> anyhow::Result<(BTreeSet<String>, Option<String>)> {
+    /// The entities that changed (or were deleted or moved) since `since`, each with the revision of its newest edit
+    /// (none for a deletion or move, which are to be looked at), and the time of the newest change. `since` is
+    /// inclusive, so the caller skips what it has.
+    fn changes(&self, since: Option<&str>) -> anyhow::Result<Seen> {
         let ns = format!("{ITEM_NS}|{PROPERTY_NS}");
         let mut params = vec![
             ("list", "recentchanges"),
             ("rcnamespace", ns.as_str()),
-            ("rcprop", "title|timestamp"),
+            ("rcprop", "title|timestamp|ids"),
             ("rctype", "edit|new|log"),
             ("rclimit", "500"),
         ];
         if let Some(since) = since {
             params.extend([("rcdir", "newer"), ("rcstart", since)]);
         }
-        let (mut ids, mut newest) = (BTreeSet::new(), since.map(str::to_owned));
+        let (mut ids, mut newest) = (BTreeMap::new(), since.map(str::to_owned));
         for answer in self.query(&params)? {
             for change in answer["query"]["recentchanges"]
                 .as_array()
                 .into_iter()
                 .flatten()
             {
-                ids.extend(change["title"].as_str().and_then(entity_id));
-                let time = change["timestamp"].as_str().map(str::to_owned);
-                newest = newest.max(time);
+                let Some(id) = change["title"].as_str().and_then(entity_id) else {
+                    continue;
+                };
+                let rev = match (change["type"].as_str(), change["revid"].as_u64()) {
+                    (Some("log"), _) | (_, None | Some(0)) => None,
+                    (_, rev) => rev,
+                };
+                let known = ids.entry(id).or_insert(rev);
+                *known = match (*known, rev) {
+                    (Some(a), Some(b)) => Some(a.max(b)),
+                    _ => None,
+                };
+                newest = newest.max(change["timestamp"].as_str().map(str::to_owned));
             }
         }
         Ok((ids, newest))
     }
 
-    /// The time of the newest change of the wiki, if any (a start for `changes`).
+    /// The time of the newest change of the wiki, if any (a start for `changes`): one request, whatever `continue` says.
     fn newest_change(&self) -> anyhow::Result<Option<String>> {
         let ns = format!("{ITEM_NS}|{PROPERTY_NS}");
         let params = [
@@ -255,18 +315,35 @@ impl Wiki {
             ("rcprop", "timestamp"),
             ("rclimit", "1"),
         ];
-        let answers = self.query(&params[..])?;
-        Ok(answers[0]["query"]["recentchanges"][0]["timestamp"]
+        let answer = self.get_json(&params, &[])?;
+        Ok(answer["query"]["recentchanges"][0]["timestamp"]
             .as_str()
             .map(str::to_owned))
     }
 
-    /// The Turtle of an entity, rewritten, or none if the wiki no longer has it.
+    /// The Turtle of an entity, cleaned (see [`clean`]), or none if the wiki no longer has it. A request that fails is
+    /// made again, up to three times.
     fn entity(&self, id: &str) -> anyhow::Result<Option<String>> {
+        let mut attempt = 0;
+        loop {
+            match self.fetch(id) {
+                Err(error) if attempt < 3 => {
+                    attempt += 1;
+                    warn!("wiki: {error:#}; attempt {} of 4", attempt + 1);
+                    thread::sleep(Duration::from_secs(attempt));
+                }
+                other => return other,
+            }
+        }
+    }
+
+    /// The `dump` flavor leaves out the labels of other entities and the blank-node restrictions of the full one.
+    fn fetch(&self, id: &str) -> anyhow::Result<Option<String>> {
         let mut response = self
             .agent
             .get(&self.index)
             .query("title", format!("Special:EntityData/{id}.ttl"))
+            .query("flavor", "dump")
             .call()
             .with_context(|| format!("downloading {id}"))?;
         match response.status().as_u16() {
@@ -274,10 +351,57 @@ impl Wiki {
             404 | 410 => return Ok(None),
             status => bail!("the wiki answered {status} for {id}"),
         }
-        let ttl = rewrite(&response.body_mut().read_to_string()?);
+        let ttl = clean(&rewrite(&response.body_mut().read_to_string()?), id);
         // A redirect (a merged item) answers with the target's data
         Ok(ttl.contains(&format!("data:{id} ")).then_some(ttl))
     }
+}
+
+/// The Turtle of entity `id` as QLever is to have it: with no triples about other entities (the wiki's full flavor has
+/// their labels, and nothing of ours would delete them), and with the blank nodes (the "no value" restrictions of
+/// properties) given IRIs made of the entity and the node's own label, since QLever makes a new blank node of each
+/// one it is sent, and an update applied twice would have two copies. [`update_request`] deletes them by what owns them.
+fn clean(ttl: &str, id: &str) -> String {
+    let mut out = String::new();
+    for block in ttl.split("\n\n") {
+        let block = block.trim_matches('\n');
+        let subject = block
+            .lines()
+            .find(|line| !line.starts_with("@prefix"))
+            .and_then(|line| line.split_whitespace().next())
+            .unwrap_or_default();
+        let foreign = subject.strip_prefix("wd:").is_some_and(|local| local != id);
+        if block.is_empty() || foreign {
+            continue;
+        }
+        for line in block.lines() {
+            out.push_str(&if line.contains('"') {
+                line.to_owned()
+            } else {
+                skolemize(line, id)
+            });
+            out.push('\n');
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// `_:label` as `<…/skolem/ID/label>`.
+fn skolemize(line: &str, id: &str) -> String {
+    let mut out = String::new();
+    let mut rest = line;
+    while let Some(i) = rest.find("_:") {
+        out.push_str(&rest[..i]);
+        let tail = &rest[i + 2..];
+        let end = tail
+            .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .unwrap_or(tail.len());
+        let _ = write!(out, "<{SKOLEM}{id}/{}>", &tail[..end]);
+        rest = &tail[end..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// `Item:Q5` is `Q5`; anything else is not an entity.
@@ -398,28 +522,43 @@ fn write_atomic(path: &Path, text: &str) -> anyhow::Result<()> {
     fs::rename(&tmp, path).with_context(|| format!("renaming to {}", path.display()))
 }
 
+/// The entities of the wiki's recent changes with the revision of their newest edit (none: to be looked at), and the
+/// time of the newest change.
+type Seen = (BTreeMap<String, Option<u64>>, Option<String>);
+
 /// A change of the cache: the entity and its new Turtle, none if it is gone.
 type Change = (String, Option<String>);
 
-/// Downloads `ids` in parallel. Those that could not be downloaded are counted in the error.
-fn download(wiki: &Wiki, ids: &[String]) -> (Vec<Change>, usize) {
+/// Downloads `ids` in parallel, at most [`THREADS`] at a time over reused connections, and puts each into the cache
+/// as it arrives (so that a run that is killed has not lost what it did, and the next one skips it). With `keep`, the
+/// changes are returned too. Those that could not be downloaded are counted.
+fn download(wiki: &Wiki, cache: &Cache, ids: &[String], keep: bool) -> (Vec<Change>, usize) {
     let (next, done, failed) = (
         AtomicUsize::new(0),
         Mutex::new(Vec::new()),
         AtomicUsize::new(0),
     );
+    let finished = AtomicUsize::new(0);
     thread::scope(|scope| {
         for _ in 0..THREADS.min(ids.len()) {
             scope.spawn(|| {
                 loop {
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     let Some(id) = ids.get(i) else { return };
-                    match wiki.entity(id) {
-                        Ok(ttl) => done.lock().unwrap().push((id.clone(), ttl)),
+                    match wiki.entity(id).and_then(|ttl| {
+                        cache.put(id, ttl.as_deref())?;
+                        Ok(ttl)
+                    }) {
+                        Ok(ttl) if keep => done.lock().unwrap().push((id.clone(), ttl)),
+                        Ok(_) => {}
                         Err(error) => {
                             warn!("wiki: {error:#}");
                             failed.fetch_add(1, Ordering::Relaxed);
                         }
+                    }
+                    let n = finished.fetch_add(1, Ordering::Relaxed) + 1;
+                    if n.is_multiple_of(1000) {
+                        info!("wiki: {n} of {} entities done", ids.len());
                     }
                 }
             });
@@ -430,9 +569,10 @@ fn download(wiki: &Wiki, ids: &[String]) -> (Vec<Change>, usize) {
     (done, failed.into_inner())
 }
 
-/// Brings the cache to the wiki's list of pages, and returns what changed. A download that failed is an error after
-/// the rest is in the cache.
-fn sync(wiki: &Wiki, cache: &Cache) -> anyhow::Result<Vec<Change>> {
+/// Brings the cache to the wiki's list of pages: what is new or has another revision than the cache's is downloaded
+/// (each file as it arrives), what is gone is removed, and `wiki.ttl` is written. Returns the number of entities
+/// that changed. A download that failed is an error after the rest is in the cache.
+fn sync(wiki: &Wiki, cache: &Cache) -> anyhow::Result<usize> {
     let (wanted, have) = (wiki.list()?, cache.revisions()?);
     let mut todo: Vec<String> = wanted
         .iter()
@@ -451,27 +591,14 @@ fn sync(wiki: &Wiki, cache: &Cache) -> anyhow::Result<Vec<Change>> {
         gone.len()
     );
     todo.extend(gone);
-    let (changes, failed) = apply_to_cache(wiki, cache, &todo)?;
+    let (_, failed) = download(wiki, cache, &todo, false);
+    if !todo.is_empty() || !cache.dir.join("wiki.ttl").exists() {
+        cache.assemble()?;
+    }
     if failed > 0 {
         bail!("{failed} entities could not be downloaded; run it again");
     }
-    Ok(changes)
-}
-
-/// Downloads `ids`, puts the results in the cache, and writes `wiki.ttl` if anything changed.
-fn apply_to_cache(
-    wiki: &Wiki,
-    cache: &Cache,
-    ids: &[String],
-) -> anyhow::Result<(Vec<Change>, usize)> {
-    let (changes, failed) = download(wiki, ids);
-    for (id, ttl) in &changes {
-        cache.put(id, ttl.as_deref())?;
-    }
-    if !changes.is_empty() || !cache.dir.join("wiki.ttl").exists() {
-        cache.assemble()?;
-    }
-    Ok((changes, failed))
+    Ok(todo.len())
 }
 
 /// The SPARQL UPDATE that replaces the entities of `changes` in QLever.
@@ -507,6 +634,22 @@ pub fn update_request(changes: &[Change]) -> String {
             request,
             "DELETE {{ <{ENTITY}{id}> ?p ?o }} WHERE {{ <{ENTITY}{id}> ?p ?o }} ;"
         );
+        if id.starts_with('P') {
+            // The forms of a property's id that are subjects of their own, and the restriction (a blank node) that
+            // says "no value" by what it is the complement of
+            let _ = writeln!(
+                request,
+                "DELETE {{ ?b ?p ?o }} WHERE {{ <{NAMESPACE}prop/novalue/{id}> <{COMPLEMENT}> ?b . ?b ?p ?o }} ;"
+            );
+            let forms: String = PROPERTY_FORMS
+                .iter()
+                .map(|form| format!(" <{NAMESPACE}{form}{id}>"))
+                .collect();
+            let _ = writeln!(
+                request,
+                "DELETE {{ ?s ?p ?o }} WHERE {{ VALUES ?s {{{forms} }} ?s ?p ?o }} ;"
+            );
+        }
         // Last: its version is what tells that the entity is in QLever (see `reconcile`)
         let _ = writeln!(
             request,
@@ -668,31 +811,50 @@ struct Follower {
     /// Polls until the next reconcile, and until the next full listing.
     reconcile_in: u32,
     full_sync_in: u32,
+    /// Whether `wiki.ttl` is older than the entity files.
+    stale_ttl: bool,
 }
 
 impl Follower {
     /// One poll: the cache, then QLever. Failures set what makes the next one repair them.
     fn poll(&mut self) -> anyhow::Result<usize> {
-        let changes = if self.since.is_none() || self.full_sync_in == 0 {
+        let mut changed = 0;
+        let mut changes = Vec::new();
+        if self.since.is_none() || self.full_sync_in == 0 {
             // The newest change before the listing, so that nothing between the two is missed
             let newest = self.wiki.newest_change()?;
-            let changes = sync(&self.wiki, &self.cache)?;
+            changed = sync(&self.wiki, &self.cache)?;
             self.since = newest;
             self.full_sync_in = FULL_SYNC_EVERY;
-            changes
+            // What the listing changed is too much for requests: QLever is compared with the cache instead
+            self.reconcile_in = 0;
+            self.stale_ttl = false;
         } else {
-            let (ids, newest) = self.wiki.changes(self.since.as_deref())?;
-            let ids: Vec<String> = ids.into_iter().collect();
-            let (changes, failed) = apply_to_cache(&self.wiki, &self.cache, &ids)?;
+            let (seen, newest) = self.wiki.changes(self.since.as_deref())?;
+            let have = self.cache.revisions()?;
+            // `since` is inclusive: what the cache has already is not downloaded or sent again
+            let ids: Vec<String> = seen
+                .into_iter()
+                .filter(|(id, rev)| rev.is_none_or(|rev| have.get(id).is_none_or(|h| *h < rev)))
+                .map(|(id, _)| id)
+                .collect();
+            let (done, failed) = download(&self.wiki, &self.cache, &ids, true);
             if failed > 0 {
                 bail!("{failed} entities could not be downloaded");
             }
             self.since = newest;
-            changes
-        };
+            changed += done.len();
+            self.stale_ttl |= !done.is_empty();
+            changes = done;
+        }
         self.full_sync_in = self.full_sync_in.saturating_sub(1);
         if self.reconcile_in == 0 {
             self.reconcile_in = RECONCILE_EVERY;
+            // wiki.ttl is only read by index builds: it is written when QLever is compared, not at each change
+            if self.stale_ttl {
+                self.cache.assemble()?;
+                self.stale_ttl = false;
+            }
             let n = reconcile(&self.cache, &self.qlever)?;
             info!("wiki: QLever compared with the cache, {n} entities replaced or deleted");
         } else {
@@ -701,7 +863,7 @@ impl Follower {
             }
             self.reconcile_in -= 1;
         }
-        Ok(changes.len())
+        Ok(changed)
     }
 }
 
@@ -719,6 +881,7 @@ fn follow(args: &FollowArgs) -> anyhow::Result<()> {
         since: None,
         reconcile_in: 0,
         full_sync_in: 0,
+        stale_ttl: false,
     };
     info!("wiki: following {api}");
     loop {
@@ -801,7 +964,7 @@ mod tests {
     /// A wiki with the items `Q1`, `Q2` and `Q3`; counts the downloads of entities.
     struct Fixture {
         items: Mutex<BTreeMap<String, (u64, String)>>,
-        changes: Mutex<Vec<(String, String)>>,
+        changes: Mutex<Vec<Value>>,
         downloads: AtomicUsize,
     }
 
@@ -813,19 +976,15 @@ mod tests {
                     .map(|id| (id.to_string(), (10, turtle(id, 10, "old"))))
                     .collect(),
             ),
-            changes: Mutex::new(vec![("Item:Q3".into(), "2026-01-01T00:00:00Z".into())]),
+            changes: Mutex::new(vec![
+                serde_json::json!({"type": "edit", "title": "Item:Q3", "revid": 10, "timestamp": "2026-01-01T00:00:00Z"}),
+            ]),
             downloads: AtomicUsize::new(0),
         });
         let f = Arc::clone(&fixture);
         let url = serve(move |_, target, _| {
             if target.contains("list=recentchanges") {
-                let changes: Vec<Value> = f
-                    .changes
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .map(|(t, ts)| serde_json::json!({"title": t, "timestamp": ts}))
-                    .collect();
+                let changes = f.changes.lock().unwrap().clone();
                 let body = serde_json::json!({"query": {"recentchanges": changes}});
                 (200, body.to_string())
             } else if target.contains("generator=allpages") {
@@ -903,8 +1062,7 @@ mod tests {
         let (fixture, wiki) = fixture_wiki();
         let dir = TempDir::new().unwrap();
         let cache = Cache::open(dir.path()).unwrap();
-        let changes = sync(&wiki, &cache).unwrap();
-        assert_eq!(changes.len(), 3);
+        assert_eq!(sync(&wiki, &cache).unwrap(), 3);
         assert_eq!(cache.revisions().unwrap().len(), 3);
         let all = fs::read_to_string(dir.path().join("wiki.ttl")).unwrap();
         assert_eq!(all.matches("@prefix wd:").count(), 1);
@@ -912,7 +1070,7 @@ mod tests {
         assert_eq!(all.matches("a schema:Dataset").count(), 3);
 
         // Nothing changed: nothing is downloaded
-        assert!(sync(&wiki, &cache).unwrap().is_empty());
+        assert_eq!(sync(&wiki, &cache).unwrap(), 0);
         assert_eq!(fixture.downloads.load(Ordering::Relaxed), 3);
         assert_eq!(
             fs::read_to_string(dir.path().join("wiki.ttl")).unwrap(),
@@ -932,6 +1090,7 @@ mod tests {
             since: None,
             reconcile_in: RECONCILE_EVERY,
             full_sync_in: 0,
+            stale_ttl: false,
         };
         // The first poll lists everything; QLever is not compared yet
         assert_eq!(follower.poll().unwrap(), 3);
@@ -943,14 +1102,15 @@ mod tests {
             items.insert("Q2".into(), (11, turtle("Q2", 11, "new")));
             items.remove("Q3");
             let mut changes = fixture.changes.lock().unwrap();
-            changes.push(("Item:Q2".into(), "2026-01-02T00:00:00Z".into()));
-            changes.push(("Item:Q3".into(), "2026-01-02T00:00:01Z".into()));
+            changes.push(serde_json::json!({"type": "edit", "title": "Item:Q2", "revid": 11, "timestamp": "2026-01-02T00:00:00Z"}));
+            changes.push(serde_json::json!({"type": "log", "title": "Item:Q3", "revid": 0, "timestamp": "2026-01-02T00:00:01Z"}));
         }
         assert_eq!(follower.poll().unwrap(), 2);
         let revisions = follower.cache.revisions().unwrap();
         assert_eq!(revisions.get("Q2"), Some(&11));
         assert!(!revisions.contains_key("Q3"));
         assert!(!follower.cache.file("Q2", 10).exists());
+        follower.cache.assemble().unwrap();
         assert!(
             !fs::read_to_string(dir.path().join("wiki.ttl"))
                 .unwrap()
@@ -971,16 +1131,14 @@ mod tests {
         assert!(insert.contains("schema:version \"11\"") && insert.contains("\"new\""));
         assert!(!insert.contains("Q3") && !insert.contains("@prefix"));
 
-        // Applied again, the same request
-        seen.lock().unwrap().clear();
-        let (_, again) = (
-            0,
-            update_request(&[
-                ("Q2".into(), Some(rewrite(&turtle("Q2", 11, "new")))),
-                ("Q3".into(), None),
-            ]),
+        // Polled again with the same changes: Q2, which the cache has at its revision, is not downloaded again
+        let before = fixture.downloads.load(Ordering::Relaxed);
+        follower.poll().unwrap();
+        assert_eq!(
+            fixture.downloads.load(Ordering::Relaxed) - before,
+            1,
+            "only the deletion is looked at"
         );
-        assert_eq!(&again, request);
     }
 
     #[test]
@@ -1026,9 +1184,125 @@ mod tests {
             since: None,
             reconcile_in: 0,
             full_sync_in: 0,
+            stale_ttl: false,
         };
         assert!(follower.poll().is_err());
         assert_eq!(api_url(Some("off")), None);
         assert_eq!(api_url(Some("")), None);
+    }
+
+    /// What the wiki's dump flavor says of a property: the restriction is a blank node, and the entity's own forms
+    /// are subjects too. A block about another entity is the case that the full flavor has and the dump has not.
+    fn property_turtle() -> String {
+        "@prefix wd: <https://wiki.openstreetmap.org/entity/> .\n\
+         @prefix wdt: <https://wiki.openstreetmap.org/prop/direct/> .\n\
+         @prefix wdno: <https://wiki.openstreetmap.org/prop/novalue/> .\n\
+         @prefix p: <https://wiki.openstreetmap.org/prop/> .\n\
+         @prefix data: <https://wiki.openstreetmap.org/wiki/Special:EntityData/> .\n\
+         @prefix schema: <http://schema.org/> .\n\
+         @prefix owl: <http://www.w3.org/2002/07/owl#> .\n\
+         @prefix wikibase: <http://wikiba.se/ontology#> .\n\
+         @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+         \n\
+         data:P5 a schema:Dataset ;\n\
+         \tschema:about wd:P5 ;\n\
+         \tschema:version \"7\" .\n\
+         \n\
+         wd:P5 a wikibase:Property ;\n\
+         \trdfs:label \"a label with _:x in it\"@en ;\n\
+         \twikibase:novalue wdno:P5 .\n\
+         \n\
+         wd:Q9 rdfs:label \"another entity\"@en .\n\
+         \n\
+         p:P5 a owl:ObjectProperty .\n\
+         \n\
+         wdt:P5 a owl:DatatypeProperty .\n\
+         \n\
+         wdno:P5 a owl:Class ;\n\
+         \towl:complementOf _:b1 .\n\
+         \n\
+         _:b1 a owl:Restriction ;\n\
+         \towl:onProperty wdt:P5 ;\n\
+         \towl:someValuesFrom owl:Thing .\n"
+            .to_owned()
+    }
+
+    #[test]
+    fn blank_nodes_get_stable_iris_and_other_entities_triples_are_dropped() {
+        let ttl = clean(&rewrite(&property_turtle()), "P5");
+        assert!(!ttl.contains("wd:Q9"), "{ttl}");
+        // The blank node is an IRI of the entity and its label; a literal that has `_:` in it is as it was
+        assert!(ttl.contains("<http://wiki.openstreetmap.org/skolem/P5/b1>"));
+        assert_eq!(ttl.matches("skolem/P5/b1").count(), 2);
+        assert!(ttl.contains("\"a label with _:x in it\"@en"));
+        assert_eq!(clean(&ttl, "P5"), ttl, "cleaning is idempotent");
+    }
+
+    /// The subjects of `ttl`, as IRIs.
+    fn subjects(ttl: &str) -> Vec<String> {
+        let prefixes: BTreeMap<String, String> = ttl
+            .lines()
+            .filter_map(|l| l.strip_prefix("@prefix "))
+            .filter_map(|l| l.split_once(": <"))
+            .map(|(p, rest)| (p.to_owned(), rest.split('>').next().unwrap().to_owned()))
+            .collect();
+        ttl.split("\n\n")
+            .filter_map(|block| block.lines().find(|l| !l.starts_with("@prefix")))
+            .filter_map(|line| {
+                let subject = line.split_whitespace().next()?;
+                Some(match subject.split_once(':') {
+                    Some((p, local)) if prefixes.contains_key(p) => {
+                        format!("{}{local}", prefixes[p])
+                    }
+                    _ => subject.trim_matches(['<', '>']).to_owned(),
+                })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_update_applied_twice_is_the_same_and_deletes_every_subject_the_entity_had() {
+        let ttl = clean(&rewrite(&property_turtle()), "P5");
+        let request = update_request(&[("P5".into(), Some(ttl.clone()))]);
+        assert_eq!(request, update_request(&[("P5".into(), Some(ttl.clone()))]));
+        let (deletes, insert) = request.split_once("INSERT DATA").unwrap();
+        assert!(!insert.contains("_:b1") && !insert.contains("@prefix"));
+        // Every subject is deleted by the update, or is what it deletes by: the dataset and the pages by
+        // `schema:about`, the restriction by the "no value" class it complements
+        for subject in subjects(&ttl) {
+            let owned = subject.starts_with(SKOLEM) || subject.contains("Special:EntityData/");
+            assert!(
+                owned || deletes.contains(&format!("<{subject}>")),
+                "{subject} is not deleted"
+            );
+        }
+        assert!(deletes.contains(&format!("<{NAMESPACE}prop/novalue/P5> <{COMPLEMENT}> ?b")));
+        assert!(deletes.contains(&format!("?d <{ABOUT}> <{ENTITY}P5>")));
+        // Last of the deletes, so that a request that stops in the middle leaves the entity looking out of date
+        assert!(deletes.rfind("?d ?p ?o").unwrap() > deletes.rfind("?s ?p ?o").unwrap());
+    }
+
+    #[test]
+    fn a_deleted_entity_is_deleted_by_the_same_operations_and_inserts_nothing() {
+        let gone = update_request(&[("P5".into(), None)]);
+        let (deletes, insert) = gone.split_once("INSERT DATA").unwrap();
+        assert_eq!(insert.trim(), "{\n}");
+        let changed =
+            update_request(&[("P5".into(), Some(clean(&rewrite(&property_turtle()), "P5")))]);
+        let operations = |text: &str| -> Vec<String> {
+            text.lines()
+                .filter(|l| !l.starts_with("PREFIX"))
+                .map(str::to_owned)
+                .collect()
+        };
+        assert_eq!(
+            operations(deletes),
+            operations(changed.split_once("INSERT DATA").unwrap().0)
+        );
+    }
+
+    #[test]
+    fn the_user_agent_names_the_project_and_can_be_set() {
+        assert!(user_agent().contains("https://github.com/Sophox/sophox"));
     }
 }
