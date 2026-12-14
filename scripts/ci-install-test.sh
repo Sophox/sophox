@@ -136,12 +136,15 @@ printf '[Service]\nExecStart=/bin/true\n' | sudo tee /etc/systemd/system/sophox-
 printf '[Timer]\nOnCalendar=weekly\n[Install]\nWantedBy=timers.target\n' | sudo tee /etc/systemd/system/sophox-rebuild-index.timer >/dev/null
 sudo systemctl daemon-reload
 sudo systemctl enable sophox-rebuild-index.timer >/dev/null 2>&1
+# A /proc line of another installer's (Hetzner's installimage writes this one): the second run adds hidepid=2 to it
+sudo sed -i -E 's|^([^#]*[[:space:]]/proc[[:space:]]+proc[[:space:]]+)[^[:space:]]+|\1defaults|' /etc/fstab
 token_before="$(sudo sha256sum /opt/sophox/docker/.env | cut -d' ' -f1)"
 started_before="$(started)"
 if install_sh >"$WORK/install2.log" 2>&1; then log "ok   install.sh run again exits 0"; else fail "install.sh run again failed"; tail -30 "$WORK/install2.log"; fi
 [[ "$(sudo sha256sum /opt/sophox/docker/.env | cut -d' ' -f1)" == "$token_before" ]] || fail ".env changed on the second run"
 [[ "$(started)" == "$started_before" ]] || fail "the second run restarted containers"
 log "ok   the second run kept .env and the containers"
+check "the second run put hidepid=2 on the fstab /proc line" bash -c "grep -qE '^proc[[:space:]]+/proc[[:space:]]+proc[[:space:]]+defaults,hidepid=2,gid=[0-9]+[[:space:]]' /etc/fstab && [[ \$(grep -cE '[[:space:]]/proc[[:space:]]' /etc/fstab) == 1 ]]"
 check "the old weekly rebuild units are gone" bash -c "! ls /etc/systemd/system/sophox-rebuild-index.* /etc/systemd/system/timers.target.wants/sophox-rebuild-index.* 2>/dev/null | grep -q ."
 check "the reindex timer is still enabled" systemctl is-enabled --quiet sophox-reindex.timer
 
