@@ -43,8 +43,13 @@ pub const USER_AGENT_ENV: &str = "WIKI_USER_AGENT";
 const RECONCILE_EVERY: u32 = 10;
 /// How many polls pass between two full listings of the wiki, which find what `recentchanges` did not.
 const FULL_SYNC_EVERY: u32 = 24 * 60;
-/// Entities per SPARQL UPDATE request.
-const BATCH: usize = 50;
+/// Entities per request that only inserts (entities QLever does not have): the insert is cheap.
+const FRESH_BATCH: usize = 500;
+/// Entities per request that replaces or deletes: each costs a dozen DELETE operations, each of which takes about half
+/// a second on a big index even when it matches nothing, and a request has QLever's timeout.
+const REPLACE_BATCH: usize = 5;
+/// The timeout asked of QLever for an update (the access token allows more than the 120 s of a query).
+const UPDATE_TIMEOUT: &str = "600s";
 /// Parallel downloads.
 const THREADS: usize = 4;
 const ITEM_NS: &str = "120";
@@ -611,10 +616,21 @@ fn sync(wiki: &Wiki, cache: &Cache) -> anyhow::Result<usize> {
     Ok(todo.len())
 }
 
-/// The SPARQL UPDATE that replaces the entities of `changes` in QLever.
+/// The SPARQL UPDATE that replaces the entities of `changes` in QLever, all of which it has.
 pub fn update_request(changes: &[Change]) -> String {
+    update_request_for(changes, &|_| true)
+}
+
+/// The SPARQL UPDATE for `changes`, which for an entity that `exists` in QLever deletes what it has first. An entity that
+/// does not exist is only inserted. The deletes of values (shared nodes, which the wiki's data has none of today) are
+/// left out for an entity whose new Turtle has no value in it (one that is deleted always has them).
+pub fn update_request_for(changes: &[Change], exists: &dyn Fn(&str) -> bool) -> String {
     let mut request = String::new();
-    for (id, _) in changes {
+    for (id, ttl) in changes {
+        if ttl.is_some() && !exists(id) {
+            continue;
+        }
+        let valued = ttl.as_deref().is_none_or(|ttl| ttl.contains(VALUE));
         let owned = format!("FILTER(STRSTARTS(STR(?st), \"{STATEMENT}{id}-\"))");
         let item = format!("<{ENTITY}{id}> ?pp ?st . {owned}");
         let other =
@@ -625,18 +641,21 @@ pub fn update_request(changes: &[Change]) -> String {
             "?x ?y ?v . FILTER NOT EXISTS {{ ?s1 <{DERIVED}> ?x . FILTER(STRSTARTS(STR(?s1), \"{STATEMENT}{id}-\")) }}"
         );
         let in_value = format!("FILTER(STRSTARTS(STR(?v), \"{VALUE}\"))");
-        // Values of the statements and qualifiers that no one else (but a reference) has
-        let _ = writeln!(
-            request,
-            "DELETE {{ ?v ?p ?o }} WHERE {{ {item} ?st ?q ?v . {in_value} ?v ?p ?o . \
-             FILTER NOT EXISTS {{ ?x ?y ?v . FILTER(!STRSTARTS(STR(?x), \"{STATEMENT}{id}-\")) }} }} ;"
-        );
-        // Values of the references that no other entity uses, the references, the statements, the item, its pages
-        let _ = writeln!(
-            request,
-            "DELETE {{ ?v ?p ?o }} WHERE {{ {item} ?st <{DERIVED}> ?r . ?r ?q ?v . {in_value} ?v ?p ?o . \
-             FILTER NOT EXISTS {{ {other} }} FILTER NOT EXISTS {{ {shared} }} }} ;"
-        );
+        if valued {
+            // Values of the statements and qualifiers that no one else (but a reference) has
+            let _ = writeln!(
+                request,
+                "DELETE {{ ?v ?p ?o }} WHERE {{ {item} ?st ?q ?v . {in_value} ?v ?p ?o . \
+                 FILTER NOT EXISTS {{ ?x ?y ?v . FILTER(!STRSTARTS(STR(?x), \"{STATEMENT}{id}-\")) }} }} ;"
+            );
+            // Values of the references that no other entity uses
+            let _ = writeln!(
+                request,
+                "DELETE {{ ?v ?p ?o }} WHERE {{ {item} ?st <{DERIVED}> ?r . ?r ?q ?v . {in_value} ?v ?p ?o . \
+                 FILTER NOT EXISTS {{ {other} }} FILTER NOT EXISTS {{ {shared} }} }} ;"
+            );
+        }
+        // The references, the statements, the item, its pages
         let _ = writeln!(
             request,
             "DELETE {{ ?r ?p ?o }} WHERE {{ {item} ?st <{DERIVED}> ?r . ?r ?p ?o . FILTER NOT EXISTS {{ {other} }} }} ;"
@@ -696,6 +715,20 @@ pub fn update_request(changes: &[Change]) -> String {
     format!("{head}{request}INSERT DATA {{\n{body}}}\n")
 }
 
+/// Whether QLever's failure is one that a smaller request may avoid: a 429 (its answer to a timeout) or a timeout of ours.
+fn overloaded(error: &anyhow::Error) -> bool {
+    let text = format!("{error:#}").to_lowercase();
+    text.contains("answered 429") || text.contains("timed out") || text.contains("timeout")
+}
+
+/// `changes` as those that QLever has not got, which are only inserted (in requests of [`FRESH_BATCH`]), and the others,
+/// which have deletes ([`REPLACE_BATCH`] to a request).
+fn split(changes: Vec<Change>, exists: &dyn Fn(&str) -> bool) -> (Vec<Change>, Vec<Change>) {
+    changes
+        .into_iter()
+        .partition(|(id, ttl)| ttl.is_some() && !exists(id))
+}
+
 /// QLever, as the wiki follower uses it.
 struct Qlever {
     agent: Agent,
@@ -727,12 +760,16 @@ impl Qlever {
         accept: &str,
         body: &str,
         token: bool,
+        timeout: Option<&str>,
     ) -> anyhow::Result<String> {
         let mut request = self
             .agent
             .post(&self.url)
             .header("Content-Type", content_type)
             .header("Accept", accept);
+        if let (true, Some(timeout)) = (token, timeout) {
+            request = request.query("timeout", timeout);
+        }
         if let (true, Some(token)) = (token, &self.token) {
             request = request.header("Authorization", format!("Bearer {token}"));
         }
@@ -750,14 +787,55 @@ impl Qlever {
         Ok(answer)
     }
 
-    fn update(&self, changes: &[Change]) -> anyhow::Result<()> {
-        self.post(
+    /// Sends `changes`, in requests of the sizes of [`split`]. `exists` says which entities QLever has.
+    fn update_all(
+        &self,
+        changes: Vec<Change>,
+        exists: &dyn Fn(&str) -> bool,
+    ) -> anyhow::Result<()> {
+        let (fresh, replaced) = split(changes, exists);
+        for batch in fresh.chunks(FRESH_BATCH) {
+            self.update(batch, exists)?;
+        }
+        for batch in replaced.chunks(REPLACE_BATCH) {
+            self.update(batch, exists)?;
+        }
+        Ok(())
+    }
+
+    /// One request. If QLever answers that it is overloaded or timed out, it is sent as two halves, down to one entity.
+    fn update(&self, changes: &[Change], exists: &dyn Fn(&str) -> bool) -> anyhow::Result<()> {
+        let started = Instant::now();
+        let body = update_request_for(changes, exists);
+        let result = self.post(
             "application/sparql-update",
             "*/*",
-            &update_request(changes),
+            &body,
             true,
-        )
-        .map(drop)
+            Some(UPDATE_TIMEOUT),
+        );
+        match result {
+            Ok(_) => {
+                info!(
+                    "wiki: update of {} entities ({} bytes) took {:.1} s",
+                    changes.len(),
+                    body.len(),
+                    started.elapsed().as_secs_f64()
+                );
+                Ok(())
+            }
+            Err(error) if changes.len() > 1 && overloaded(&error) => {
+                warn!(
+                    "wiki: {error:#} after {:.1} s; sending {} entities as two requests",
+                    started.elapsed().as_secs_f64(),
+                    changes.len()
+                );
+                let (first, second) = changes.split_at(changes.len() / 2);
+                self.update(first, exists)?;
+                self.update(second, exists)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// The entities QLever has, with their revisions.
@@ -770,6 +848,7 @@ impl Qlever {
             "text/tab-separated-values",
             &query,
             false,
+            None,
         )?;
         let mut all = BTreeMap::new();
         for line in answer.lines().skip(1) {
@@ -810,10 +889,9 @@ fn reconcile(cache: &Cache, qlever: &Qlever) -> anyhow::Result<usize> {
             .filter(|id| !have.contains_key(*id))
             .map(|id| (id.clone(), None)),
     );
-    for batch in changes.chunks(BATCH) {
-        qlever.update(batch)?;
-    }
-    Ok(changes.len())
+    let n = changes.len();
+    qlever.update_all(changes, &|id| theirs.contains_key(id))?;
+    Ok(n)
 }
 
 /// The state of `follow`.
@@ -877,9 +955,8 @@ impl Follower {
             let n = reconcile(&self.cache, &self.qlever)?;
             info!("wiki: QLever compared with the cache, {n} entities replaced or deleted");
         } else {
-            for batch in changes.chunks(BATCH) {
-                self.qlever.update(batch)?;
-            }
+            // Whether QLever has them is not known here: they are replaced, a few at a time
+            self.qlever.update_all(changes, &|_| true)?;
             self.reconcile_in -= 1;
         }
         Ok(changed)
@@ -1184,22 +1261,21 @@ mod tests {
         let (qlever, seen) = fake_qlever(index);
         assert_eq!(reconcile(&cache, &qlever).unwrap(), 3);
         let requests = seen.lock().unwrap().clone();
-        assert_eq!(requests.len(), 1);
-        let request = &requests[0];
+        // Q3, which QLever lacks, is only inserted; Q2 and Q9 are replaced and deleted, in another request
+        assert_eq!(requests.len(), 2);
+        let fresh = requests.iter().find(|r| r.contains("wd:Q3")).unwrap();
+        assert!(!fresh.contains("DELETE") && fresh.contains("INSERT DATA"));
+        let replaced = requests.iter().find(|r| r.contains("wd:Q2")).unwrap();
         assert!(
-            request.contains("INSERT DATA")
-                && request.contains("wd:Q2")
-                && request.contains("wd:Q3")
-        );
-        assert!(
-            !request
+            !replaced
                 .split("INSERT DATA")
                 .nth(1)
                 .unwrap()
                 .contains("wd:Q1")
         );
-        assert!(request.contains(&format!("DELETE {{ <{ENTITY}Q9> ?p ?o }}")));
-        assert!(!request.contains(&format!("DELETE {{ <{ENTITY}Q1> ?p ?o }}")));
+        assert!(replaced.contains(&format!("DELETE {{ <{ENTITY}Q2> ?p ?o }}")));
+        assert!(replaced.contains(&format!("DELETE {{ <{ENTITY}Q9> ?p ?o }}")));
+        assert!(!replaced.contains(&format!("DELETE {{ <{ENTITY}Q1> ?p ?o }}")));
     }
 
     #[test]
@@ -1326,10 +1402,25 @@ mod tests {
                 .map(str::to_owned)
                 .collect()
         };
-        assert_eq!(
+        // The deletes of values are for an entity that is deleted, or has values in it
+        let values = |ops: Vec<String>| {
+            ops.into_iter()
+                .partition::<Vec<_>, _>(|l| l.contains("?x ?y ?v"))
+                .0
+                .len()
+        };
+        let (gone_ops, changed_ops) = (
             operations(deletes),
-            operations(changed.split_once("INSERT DATA").unwrap().0)
+            operations(changed.split_once("INSERT DATA").unwrap().0),
         );
+        assert_eq!(values(gone_ops.clone()), 2);
+        assert_eq!(values(changed_ops.clone()), 0);
+        let others = |ops: Vec<String>| {
+            ops.into_iter()
+                .filter(|l| !l.contains("?x ?y ?v"))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(others(gone_ops), others(changed_ops));
     }
 
     #[test]
@@ -1346,5 +1437,76 @@ mod tests {
         );
         assert!(request.contains(&shared));
         assert!(!request.contains("FILTER(?x != ?r)"));
+    }
+
+    fn entity(id: &str, values: bool) -> Change {
+        let extra = if values {
+            "wds:X-1 <https://wiki.openstreetmap.org/prop/statement/value/P1> <https://wiki.openstreetmap.org/value/abc> .\n"
+        } else {
+            ""
+        };
+        (
+            id.into(),
+            Some(rewrite(&format!("{}{extra}", turtle(id, 1, "x")))),
+        )
+    }
+
+    #[test]
+    fn entities_that_qlever_lacks_are_only_inserted_and_the_others_are_replaced_five_at_a_time() {
+        let exists = |id: &str| id == "Q2";
+        let request = update_request_for(&[entity("Q1", false), entity("Q3", false)], &exists);
+        assert!(!request.contains("DELETE") && request.contains("INSERT DATA"));
+        // A deleted entity has deletes whether QLever is said to have it or not; one that exists has them with its insert
+        assert!(update_request_for(&[("Q9".into(), None)], &|_| false).contains("DELETE"));
+        assert!(update_request_for(&[entity("Q2", false)], &exists).contains("DELETE"));
+        let changes: Vec<Change> = (1..=12)
+            .map(|n| entity(&format!("Q{n}"), false))
+            .chain([("Q99".into(), None)])
+            .collect();
+        let (fresh, replaced) = split(changes, &|id| id == "Q2" || id == "Q3");
+        assert_eq!((fresh.len(), replaced.len()), (10, 3));
+        const { assert!(REPLACE_BATCH == 5 && FRESH_BATCH > 100) };
+    }
+
+    #[test]
+    fn the_deletes_of_values_are_left_out_unless_the_entity_has_values() {
+        let without = update_request(&[entity("Q2", false)]);
+        let with = update_request(&[entity("Q2", true)]);
+        assert!(!without.contains("?x ?y ?v") && with.matches("?x ?y ?v").count() == 2);
+        assert!(!without.contains("FILTER(STRSTARTS(STR(?v)"));
+    }
+
+    #[test]
+    fn a_request_that_times_out_is_sent_again_as_halves_down_to_one_entity() {
+        let seen = Arc::new(Mutex::new(Vec::<(String, usize)>::new()));
+        let recorded = Arc::clone(&seen);
+        let url = serve(move |_, target, body| {
+            let n = body.matches("?d <http://schema.org/about>").count();
+            recorded.lock().unwrap().push((target.to_owned(), n));
+            // QLever's answer to a request that took too long: only a single entity is quick enough
+            if n > 1 {
+                (429, "Operation timed out.".to_owned())
+            } else {
+                (200, String::new())
+            }
+        });
+        let qlever = Qlever::new(&url, None).unwrap();
+        let changes: Vec<Change> = (1..=5).map(|n| entity(&format!("Q{n}"), false)).collect();
+        qlever.update(&changes, &|_| true).unwrap();
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.iter().filter(|(_, n)| *n == 1).count(), 5, "{seen:?}");
+        assert_eq!(seen[0].1, 5);
+        assert!(
+            seen.iter()
+                .all(|(target, _)| target.contains("timeout=600s"))
+        );
+        // One entity that times out is an error
+        let (url, _) = (serve(|_, _, _| (429, "Operation timed out.".to_owned())), 0);
+        assert!(
+            Qlever::new(&url, None)
+                .unwrap()
+                .update(&changes[..1], &|_| true)
+                .is_err()
+        );
     }
 }
