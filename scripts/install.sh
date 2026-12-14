@@ -22,6 +22,8 @@
 #     are there): PLANET_URL, PLANET_FILE (use this local file instead of downloading; it is never deleted),
 #     STXXL_MEMORY, EXTRA_PARSE_FLAGS, QLEVER_WAIT_MINUTES, REPLICATION_URL and REPLICATION_SEQUENCE (for init-state, for
 #     a test), SOPHOX_SKIP_BUILD=1 (use the images that are there; for CI)
+#   SOPHOX_UPGRADE=0  skip the full system upgrade that comes first (for CI). On a first install, an upgrade that needs a
+#     reboot (a new kernel) makes the install reboot the machine instead of starting the import; it starts after the boot.
 #
 # `main` wraps everything so that bash has read the whole script before it runs anything: nothing below can eat the
 # rest of the script from stdin when it is piped from curl.
@@ -111,6 +113,10 @@ main() {
   fi
   log "apt: base packages"
   "${APT[@]}" update
+  if [[ "${SOPHOX_UPGRADE:-1}" != 0 ]]; then
+    log "apt: full upgrade of the system first"
+    "${APT[@]}" -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold full-upgrade >/dev/null
+  fi
   "${APT[@]}" install ca-certificates curl git ufw openssl wget smartmontools rasdaemon unattended-upgrades \
     gnupg util-linux tzdata >/dev/null
 
@@ -191,6 +197,7 @@ EOF
   # needrestart restarts the services that use an upgraded library (libc, openssl) after the nightly upgrade, Sophox's
   # oneshot units too: that would stop a monthly reindex hours into its build. They run their programs anew each time.
   if [[ -d /etc/needrestart/conf.d ]]; then
+    # shellcheck disable=SC2016 # $nrconf is Perl, written as is
     write_if_changed /etc/needrestart/conf.d/sophox.conf '# Written by scripts/install.sh: never restart the Sophox units
 $nrconf{override_rc}{qr(^sophox)} = 0;'
   fi
@@ -338,8 +345,14 @@ $nrconf{override_rc}{qr(^sophox)} = 0;'
     fi
   fi
 
+  local reboot=""
   if [[ -e "$SOPHOX_DATA/import/complete" ]]; then
     log "The import is complete already; nothing more to start. Check: docker compose ps (in $REPO_DIR)"
+    [[ ! -e /var/run/reboot-required ]] || warn "the system upgrade needs a reboot; do it at a quiet time (the stack comes back by itself)"
+  elif [[ "${SOPHOX_UPGRADE:-1}" != 0 && -e /var/run/reboot-required ]]; then
+    log "the system upgrade needs a reboot (a new kernel): rebooting now; sophox-import starts after the boot"
+    systemctl enable sophox-import.service >/dev/null 2>&1
+    reboot=1
   else
     log "starting sophox-import.service (it continues after a reboot, and runs on its own from here)"
     systemctl enable sophox-import.service >/dev/null 2>&1
@@ -363,6 +376,12 @@ Done with the setup; the import runs by itself now. You can log out.
                  docker compose logs traefik (in $REPO_DIR), or curl -sI https://$HOST/.
   If a step fails: fix the cause (the journal says which), then  systemctl start sophox-import  (done steps are skipped).
 EOF
+  fi
+  if [[ -n "$reboot" ]]; then
+    echo
+    log "Rebooting in 10 s for the upgrade; log in again in a few minutes and follow the import as above."
+    sleep 10
+    systemctl reboot
   fi
 }
 
