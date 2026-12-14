@@ -126,6 +126,9 @@ code="$(curl -sk -o /dev/null -w '%{http_code}' --resolve "$HOST:443:127.0.0.1" 
 if [[ "$code" == 403 ]]; then log "ok   an update through /sparql is refused (403)"; else fail "an update through /sparql got $code, not 403"; fi
 code="$(curl -sk -o /dev/null -w '%{http_code}' --resolve "$HOST:443:127.0.0.1" "https://$HOST/")"
 if [[ "$code" == 200 ]]; then log "ok   the GUI answers 200"; else fail "the GUI got $code, not 200"; fi
+# The routes ask Let's Encrypt for the host's certificate (the CA here is unreachable, so the request fails and is logged):
+# a route without the resolver gets Traefik's own self-signed default certificate, and no request is made at all
+check "Traefik asks the ACME CA for the host's certificate" bash -c "sudo docker logs sophox-traefik-1 2>&1 | grep 'Unable to obtain ACME certificate' | grep -qF '$HOST'"
 
 # A second run: succeeds, keeps .env, does not touch the running stack, and removes the units of an older install (the weekly
 # rebuild, which crashes at planet scale)
