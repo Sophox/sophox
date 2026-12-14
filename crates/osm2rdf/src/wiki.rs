@@ -269,7 +269,7 @@ impl Wiki {
     /// The entities that changed (or were deleted or moved) since `since`, each with the revision of its newest edit
     /// (none for a deletion or move, which are to be looked at), and the time of the newest change. `since` is
     /// inclusive, so the caller skips what it has.
-    fn changes(&self, since: Option<&str>) -> anyhow::Result<Seen> {
+    fn changes(&self, since: Option<&str>, since_rcid: u64) -> anyhow::Result<Seen> {
         let ns = format!("{ITEM_NS}|{PROPERTY_NS}");
         let mut params = vec![
             ("list", "recentchanges"),
@@ -281,14 +281,25 @@ impl Wiki {
         if let Some(since) = since {
             params.extend([("rcdir", "newer"), ("rcstart", since)]);
         }
-        let (mut ids, mut newest) = (BTreeMap::new(), since.map(str::to_owned));
+        let (mut ids, mut newest) = (BTreeMap::new(), (since.map(str::to_owned), since_rcid));
         for answer in self.query(&params)? {
             for change in answer["query"]["recentchanges"]
                 .as_array()
                 .into_iter()
                 .flatten()
             {
-                let Some(id) = change["title"].as_str().and_then(entity_id) else {
+                let (time, rcid) = (
+                    change["timestamp"].as_str().map(str::to_owned),
+                    change["rcid"].as_u64().unwrap_or(0),
+                );
+                // `since` is inclusive: a change that has been processed (the newest one is, at each poll) is not again
+                let done = time.as_deref() == since && rcid <= since_rcid;
+                newest = newest.max((time, rcid));
+                let Some(id) = change["title"]
+                    .as_str()
+                    .and_then(entity_id)
+                    .filter(|_| !done)
+                else {
                     continue;
                 };
                 let rev = match (change["type"].as_str(), change["revid"].as_u64()) {
@@ -300,10 +311,9 @@ impl Wiki {
                     (Some(a), Some(b)) => Some(a.max(b)),
                     _ => None,
                 };
-                newest = newest.max(change["timestamp"].as_str().map(str::to_owned));
             }
         }
-        Ok((ids, newest))
+        Ok((ids, newest.0, newest.1))
     }
 
     /// The time of the newest change of the wiki, if any (a start for `changes`): one request, whatever `continue` says.
@@ -524,7 +534,7 @@ fn write_atomic(path: &Path, text: &str) -> anyhow::Result<()> {
 
 /// The entities of the wiki's recent changes with the revision of their newest edit (none: to be looked at), and the
 /// time of the newest change.
-type Seen = (BTreeMap<String, Option<u64>>, Option<String>);
+type Seen = (BTreeMap<String, Option<u64>>, Option<String>, u64);
 
 /// A change of the cache: the entity and its new Turtle, none if it is gone.
 type Change = (String, Option<String>);
@@ -609,6 +619,11 @@ pub fn update_request(changes: &[Change]) -> String {
         let item = format!("<{ENTITY}{id}> ?pp ?st . {owned}");
         let other =
             format!("?s2 <{DERIVED}> ?r . FILTER(!STRSTARTS(STR(?s2), \"{STATEMENT}{id}-\"))");
+        // A value is shared when something that is not a reference of this entity has it. (A `FILTER(?x != ?r)` in
+        // the inner pattern does not do: QLever does not give it the outer `?r`; this form uses only `?v`.)
+        let shared = format!(
+            "?x ?y ?v . FILTER NOT EXISTS {{ ?s1 <{DERIVED}> ?x . FILTER(STRSTARTS(STR(?s1), \"{STATEMENT}{id}-\")) }}"
+        );
         let in_value = format!("FILTER(STRSTARTS(STR(?v), \"{VALUE}\"))");
         // Values of the statements and qualifiers that no one else (but a reference) has
         let _ = writeln!(
@@ -620,7 +635,7 @@ pub fn update_request(changes: &[Change]) -> String {
         let _ = writeln!(
             request,
             "DELETE {{ ?v ?p ?o }} WHERE {{ {item} ?st <{DERIVED}> ?r . ?r ?q ?v . {in_value} ?v ?p ?o . \
-             FILTER NOT EXISTS {{ {other} }} FILTER NOT EXISTS {{ ?x ?y ?v . FILTER(?x != ?r) }} }} ;"
+             FILTER NOT EXISTS {{ {other} }} FILTER NOT EXISTS {{ {shared} }} }} ;"
         );
         let _ = writeln!(
             request,
@@ -808,6 +823,8 @@ struct Follower {
     qlever: Qlever,
     /// The time of the newest change that has been applied to the cache; none before the first listing.
     since: Option<String>,
+    /// The `rcid` of the newest change applied, at `since`.
+    since_rcid: u64,
     /// Polls until the next reconcile, and until the next full listing.
     reconcile_in: u32,
     full_sync_in: u32,
@@ -825,12 +842,13 @@ impl Follower {
             let newest = self.wiki.newest_change()?;
             changed = sync(&self.wiki, &self.cache)?;
             self.since = newest;
+            self.since_rcid = 0;
             self.full_sync_in = FULL_SYNC_EVERY;
             // What the listing changed is too much for requests: QLever is compared with the cache instead
             self.reconcile_in = 0;
             self.stale_ttl = false;
         } else {
-            let (seen, newest) = self.wiki.changes(self.since.as_deref())?;
+            let (seen, newest, rcid) = self.wiki.changes(self.since.as_deref(), self.since_rcid)?;
             let have = self.cache.revisions()?;
             // `since` is inclusive: what the cache has already is not downloaded or sent again
             let ids: Vec<String> = seen
@@ -843,6 +861,7 @@ impl Follower {
                 bail!("{failed} entities could not be downloaded");
             }
             self.since = newest;
+            self.since_rcid = rcid;
             changed += done.len();
             self.stale_ttl |= !done.is_empty();
             changes = done;
@@ -879,6 +898,7 @@ fn follow(args: &FollowArgs) -> anyhow::Result<()> {
         cache: Cache::open(&args.sync.dir)?,
         qlever: Qlever::new(&args.sparql_url, args.access_token_env.as_deref())?,
         since: None,
+        since_rcid: 0,
         reconcile_in: 0,
         full_sync_in: 0,
         stale_ttl: false,
@@ -977,14 +997,24 @@ mod tests {
                     .collect(),
             ),
             changes: Mutex::new(vec![
-                serde_json::json!({"type": "edit", "title": "Item:Q3", "revid": 10, "timestamp": "2026-01-01T00:00:00Z"}),
+                serde_json::json!({"type": "edit", "title": "Item:Q3", "revid": 10, "rcid": 1, "timestamp": "2026-01-01T00:00:00Z"}),
             ]),
             downloads: AtomicUsize::new(0),
         });
         let f = Arc::clone(&fixture);
         let url = serve(move |_, target, _| {
             if target.contains("list=recentchanges") {
-                let changes = f.changes.lock().unwrap().clone();
+                // Like the wiki: the changes from `rcstart` on, itself included
+                let start = target
+                    .split("rcstart=")
+                    .nth(1)
+                    .map(|t| t.split('&').next().unwrap().replace("%3A", ":"));
+                let mut changes = f.changes.lock().unwrap().clone();
+                changes.retain(|c| {
+                    start
+                        .as_deref()
+                        .is_none_or(|s| c["timestamp"].as_str().unwrap() >= s)
+                });
                 let body = serde_json::json!({"query": {"recentchanges": changes}});
                 (200, body.to_string())
             } else if target.contains("generator=allpages") {
@@ -1088,6 +1118,7 @@ mod tests {
             cache: Cache::open(dir.path()).unwrap(),
             qlever,
             since: None,
+            since_rcid: 0,
             reconcile_in: RECONCILE_EVERY,
             full_sync_in: 0,
             stale_ttl: false,
@@ -1102,8 +1133,8 @@ mod tests {
             items.insert("Q2".into(), (11, turtle("Q2", 11, "new")));
             items.remove("Q3");
             let mut changes = fixture.changes.lock().unwrap();
-            changes.push(serde_json::json!({"type": "edit", "title": "Item:Q2", "revid": 11, "timestamp": "2026-01-02T00:00:00Z"}));
-            changes.push(serde_json::json!({"type": "log", "title": "Item:Q3", "revid": 0, "timestamp": "2026-01-02T00:00:01Z"}));
+            changes.push(serde_json::json!({"type": "edit", "title": "Item:Q2", "revid": 11, "rcid": 2, "timestamp": "2026-01-02T00:00:00Z"}));
+            changes.push(serde_json::json!({"type": "log", "title": "Item:Q3", "revid": 0, "rcid": 3, "timestamp": "2026-01-02T00:00:01Z"}));
         }
         assert_eq!(follower.poll().unwrap(), 2);
         let revisions = follower.cache.revisions().unwrap();
@@ -1131,14 +1162,13 @@ mod tests {
         assert!(insert.contains("schema:version \"11\"") && insert.contains("\"new\""));
         assert!(!insert.contains("Q3") && !insert.contains("@prefix"));
 
-        // Polled again with the same changes: Q2, which the cache has at its revision, is not downloaded again
+        // Polled again with the same changes (a real wiki returns the newest one again, `rcstart` being inclusive): nothing
+        // is downloaded or sent again, not even the deletion
         let before = fixture.downloads.load(Ordering::Relaxed);
+        seen.lock().unwrap().clear();
         follower.poll().unwrap();
-        assert_eq!(
-            fixture.downloads.load(Ordering::Relaxed) - before,
-            1,
-            "only the deletion is looked at"
-        );
+        assert_eq!(fixture.downloads.load(Ordering::Relaxed), before);
+        assert!(seen.lock().unwrap().is_empty());
     }
 
     #[test]
@@ -1182,6 +1212,7 @@ mod tests {
             cache: Cache::open(dir.path()).unwrap(),
             qlever,
             since: None,
+            since_rcid: 0,
             reconcile_in: 0,
             full_sync_in: 0,
             stale_ttl: false,
@@ -1304,5 +1335,16 @@ mod tests {
     #[test]
     fn the_user_agent_names_the_project_and_can_be_set() {
         assert!(user_agent().contains("https://github.com/Sophox/sophox"));
+    }
+
+    #[test]
+    fn a_value_is_kept_when_anything_but_a_reference_of_the_entity_has_it() {
+        // The form that QLever correlates (verified by the one who ran it on QLever, not by the tests here)
+        let request = update_request(&[("Q7".into(), None)]);
+        let shared = format!(
+            "FILTER NOT EXISTS {{ ?x ?y ?v . FILTER NOT EXISTS {{ ?s1 <{DERIVED}> ?x . FILTER(STRSTARTS(STR(?s1), \"{STATEMENT}Q7-\")) }} }}"
+        );
+        assert!(request.contains(&shared));
+        assert!(!request.contains("FILTER(?x != ?r)"));
     }
 }
