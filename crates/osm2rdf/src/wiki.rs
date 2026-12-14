@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, bail};
 use clap::Args;
@@ -51,6 +51,9 @@ const REPLACE_BATCH: usize = 5;
 /// The timeout asked of QLever for an update (the access token allows more than the 120 s of a query).
 const UPDATE_TIMEOUT: &str = "600s";
 /// Parallel downloads.
+/// The subject of the time of the wiki data (`schema:dateModified`), as `https://www.openstreetmap.org` is for the OSM
+/// data: the GUI shows how old it is next to the OSM one.
+const FRESHNESS_ROOT: &str = "https://wiki.openstreetmap.org";
 const THREADS: usize = 4;
 const ITEM_NS: &str = "120";
 const PROPERTY_NS: &str = "122";
@@ -716,6 +719,39 @@ pub fn update_request_for(changes: &[Change], exists: &dyn Fn(&str) -> bool) -> 
 }
 
 /// Whether QLever's failure is one that a smaller request may avoid: a 429 (its answer to a timeout) or a timeout of ours.
+/// `YYYY-MM-DDThh:mm:ssZ` of a time (after 1970), by the days-to-civil-date algorithm.
+fn iso_time(time: SystemTime) -> String {
+    let secs = time
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    let (days, rest) = (secs / 86400, secs % 86400);
+    let z = days + 719_468;
+    let era = z / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + u64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        rest / 3600,
+        rest % 3600 / 60,
+        rest % 60
+    )
+}
+
+/// The update that replaces the time of the wiki data.
+fn freshness_request(now: SystemTime) -> String {
+    format!(
+        "PREFIX schema: <http://schema.org/>\nPREFIX xsd: <http://www.w3.org/2001/XMLSchema#>\n\
+         DELETE WHERE {{ <{FRESHNESS_ROOT}> schema:dateModified ?old }};\n\
+         INSERT DATA {{ <{FRESHNESS_ROOT}> schema:dateModified \"{}\"^^xsd:dateTime }}",
+        iso_time(now)
+    )
+}
+
 fn overloaded(error: &anyhow::Error) -> bool {
     let text = format!("{error:#}").to_lowercase();
     text.contains("answered 429") || text.contains("timed out") || text.contains("timeout")
@@ -801,6 +837,13 @@ impl Qlever {
             self.update(batch, exists)?;
         }
         Ok(())
+    }
+
+    /// Records that the data is as current as the wiki is now: `schema:dateModified` of [`FRESHNESS_ROOT`].
+    fn mark_fresh(&self) -> anyhow::Result<()> {
+        let body = freshness_request(SystemTime::now());
+        self.post("application/sparql-update", "*/*", &body, true, Some("60s"))
+            .map(|_| ())
     }
 
     /// One request. If QLever answers that it is overloaded or timed out, it is sent as two halves, down to one entity.
@@ -984,8 +1027,15 @@ fn follow(args: &FollowArgs) -> anyhow::Result<()> {
     loop {
         let started = Instant::now();
         match follower.poll() {
-            Ok(0) => {}
-            Ok(n) => info!("wiki: {n} entities changed"),
+            Ok(n) => {
+                if n > 0 {
+                    info!("wiki: {n} entities changed");
+                }
+                // A poll that found nothing new is the proof that the data is current
+                if let Err(error) = follower.qlever.mark_fresh() {
+                    warn!("wiki: the time of the data was not written: {error:#}");
+                }
+            }
             Err(error) => {
                 warn!("wiki: {error:#}; trying again");
                 // Whatever reached QLever in part is repaired by comparing it with the cache
@@ -1421,6 +1471,20 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(others(gone_ops), others(changed_ops));
+    }
+
+    #[test]
+    fn the_freshness_time_is_an_iso_time() {
+        assert_eq!(iso_time(UNIX_EPOCH), "1970-01-01T00:00:00Z");
+        let t = UNIX_EPOCH + Duration::from_secs(1_798_000_000 + 3661);
+        assert_eq!(iso_time(t), "2026-12-23T05:27:41Z");
+        let leap = UNIX_EPOCH + Duration::from_secs(1_709_164_800 + 86_399);
+        assert_eq!(iso_time(leap), "2024-02-29T23:59:59Z");
+        let request = freshness_request(UNIX_EPOCH);
+        assert!(request.contains(
+            "DELETE WHERE { <https://wiki.openstreetmap.org> schema:dateModified ?old }"
+        ));
+        assert!(request.contains("\"1970-01-01T00:00:00Z\"^^xsd:dateTime"));
     }
 
     #[test]
