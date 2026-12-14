@@ -223,7 +223,21 @@ $nrconf{override_rc}{qr(^sophox)} = 0;'
   local pv_gid
   pv_gid="$(getent group procview | cut -d: -f3)"
   if grep -qE '^[^#]*[[:space:]]/proc[[:space:]]' /etc/fstab; then
-    grep -qE '^[^#]*[[:space:]]/proc[[:space:]].*hidepid=2' /etc/fstab || warn "/etc/fstab already has a /proc line without hidepid=2; edit it by hand"
+    # A line there already (the Hetzner installer writes `proc /proc proc defaults 0 0`): its options get hidepid=2 and
+    # procview's gid, replacing any hidepid= and gid= it has; every other line is kept as it is
+    local fstab
+    fstab="$(awk -v gid="$pv_gid" '
+      !/^[[:space:]]*#/ && $2 == "/proc" {
+        n = split($4, o, ","); opts = ""
+        for (i = 1; i <= n; i++) if (o[i] !~ /^(hidepid|gid)=/) opts = opts (opts == "" ? "" : ",") o[i]
+        $4 = (opts == "" ? "defaults" : opts) ",hidepid=2,gid=" gid
+      }
+      { print }' /etc/fstab)"
+    if [[ "$fstab" != "$(cat /etc/fstab)" ]]; then
+      log "/etc/fstab: hidepid=2 on its /proc line"
+      cp -p /etc/fstab /etc/fstab.sophox-backup
+      printf '%s\n' "$fstab" >/etc/fstab
+    fi
   else
     echo "proc /proc proc defaults,hidepid=2,gid=$pv_gid 0 0" >>/etc/fstab
   fi
