@@ -10,14 +10,16 @@ http:
       service: sparql-proxy
       middlewares: [security-headers, sparql-ratelimit, sparql-inflight]
       priority: 20
-      tls: {}
+      tls:
+        certResolver: le # a router's own tls section replaces the entry point's, resolver included
     gui:
       rule: Host(`{{ env "SOPHOX_HOST" }}`) && (Method(`GET`) || Method(`HEAD`))
       entryPoints: [https]
       service: gui
       middlewares: [security-headers]
       priority: 10
-      tls: {}
+      tls:
+        certResolver: le # a router's own tls section replaces the entry point's, resolver included
 
   middlewares:
     sparql-ratelimit:

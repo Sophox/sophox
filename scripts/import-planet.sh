@@ -224,7 +224,7 @@ replication_time() { # the time in the stream's state.txt, as 2021-03-04T05:06:0
   local url="${REPLICATION_URL:-https://planet.openstreetmap.org/replication/minute}" text
   url="${url#file://}"
   if [[ "$url" == http://* || "$url" == https://* ]]; then
-    text="$(curl -sf -m 30 "${url%/}/state.txt" || true)"
+    text="$(curl -sfL -m 30 "${url%/}/state.txt" || true)" # planet.openstreetmap.org redirects to S3
   else
     text="$(cat "$url/state.txt" 2>/dev/null || true)"
   fi
