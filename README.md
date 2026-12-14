@@ -4,7 +4,7 @@ Sophox is the whole of OpenStreetMap as RDF triples, queryable with SPARQL. The 
 
 ## Run your own server
 
-**Requirements.** The production server has a 12-core / 24-thread CPU, 125 GB RAM and 2 x 1.92 TB NVMe as RAID0 (3.5 TB). The planet import needs about 3.2 TB of disk at its peak. The host name's DNS must point at the server, and ports 80 and 443 must be reachable (Let's Encrypt).
+**Requirements.** The production server has a 12-core / 24-thread CPU, 125 GB RAM and 2 x 1.92 TB NVMe as RAID0 (3.5 TB). The first import ran in about 5 h 30 min and left 876 GB in use (state 364 GB, index 504 GB); its peak was not measured, and the script wants 2.7 TB free to be safe. The host name's DNS must point at the server, and ports 80 and 443 must be reachable (Let's Encrypt).
 
 **1. Install the OS**: Ubuntu 24.04 or newer, or Debian 12/13, with your ssh key (for example Hetzner `installimage` with Ubuntu 24.04).
 
@@ -24,12 +24,13 @@ journalctl -fu sophox-import
 
 | Step | Time (measured on the production server) |
 |---|---|
-| Download the planet (96 GB) | 20-60 min |
-| Updater state with tags (`osm2rdf init-state`) | about 42 min (estimate: 35 min measured for a state without tags, plus the 22% that tags add on Massachusetts); about 330 GB (estimate; 186 GB without tags) |
-| Catching the state up to the present (`osm2rdf catch-up`) | depends on the planet's age; not measured (the updater applied diffs about 40 times real time) |
-| QLever index build from the state (streamed) | about 4 h (measured for the same stream made from the planet file; not yet measured from the state) |
-| Start, health check, test query through Traefik | minutes |
-| The updater closes the gap since the catch-up, until the data is within 30 minutes of now | minutes to an hour |
+| Build the Docker images | 3 min |
+| Download the planet (96 GB) | 21 min |
+| Updater state with tags (`osm2rdf init-state`) | 34 min; the state is 364 GB (186 GB without tags) |
+| Catching the state up to the present (`osm2rdf catch-up`) | 30 min |
+| QLever index build from the state (streamed) | 3 h 39 min; the index is 504 GB, peak memory 92 GB for the whole import |
+| Start, health check, test query through Traefik | under 1 min |
+| The updater closes the gap since the catch-up, until the data is within 30 minutes of now | under 30 min (3 h 40 min of diffs, applied while the stack served) |
 
 When it prints `import complete`, `https://sophox.org/` is up and its data is current. If a step fails, the journal says which; fix the cause and run `systemctl start sophox-import`: finished steps are skipped.
 
