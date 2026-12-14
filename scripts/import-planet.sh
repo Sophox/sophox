@@ -122,7 +122,7 @@ download() {
   mkdir -p "$PLANET_DIR"
   local attempt
   for attempt in 1 2; do
-    # A dropped connection resumes (-c) and is retried; the 96 GB file takes 20-60 minutes.
+    # A dropped connection resumes (-c) and is retried; the 96 GB file took 21 minutes on the production server.
     wget -c --tries=30 --retry-connrefused --waitretry=30 --read-timeout=120 --progress=dot:giga -P "$PLANET_DIR" "$PLANET_URL"
     wget -q --tries=10 --retry-connrefused --waitretry=30 -O "$PBF.md5" "$PLANET_URL.md5"
     # The .md5 file names the file it is for, so the name must stay.

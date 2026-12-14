@@ -39,13 +39,13 @@ mkdir -m 700 $SOPHOX_DATA/acme && chown $(id -u sophox):$(id -g sophox) $SOPHOX_
 
 | What | Size / time | Basis |
 |---|---|---|
-| Planet PBF | 96 GB, downloads in 20-60 min | planet-261130.osm.pbf |
+| Planet PBF | 96 GB, downloaded in 21 min on the production server (20-60 min is a fair range) | planet-261130.osm.pbf |
 | Node cache of `parse` (`--node-store paged`) | 55 GB, deleted after | `osm2rdf parse --help` |
 | `parse` time | measured 45 min without geometries, 1 h 49 min with (into QLever) | this server, below; estimate was 2-2.5 h from | us-west (2.7 GB) converting in 124 s with geometries (56 s without) |
 | `init-state` and its state, without tags | measured 34-35 min; 186 GB | this server, below |
-| `init-state` with tags (the default now; what `export` needs) | estimate 42 min; about 330-370 GB | not measured on the planet: on Massachusetts it took 22% longer than without tags and its state grew 1.9 times (625 MB to 1.2 GB), which scaled would be 355 GB |
-| `catch-up` of the state to the present | depends on the planet's age; not measured | the updater applied diffs about 40 times real time with QLever; with no QLever it should be faster |
-| Index build from the state (`export` into `qlever-index`) | estimate about 4 h (as the streamed build from the PBF) | not measured; `export` reads the state with CPUs less two threads, so it should keep up with `qlever-index` |
+| `init-state` with tags (the default now; what `export` needs) | measured 34 min; 364 GB | this server, 2026-12-13 (planet of 2026-12-07): the same time as without tags, and 1.96 times the size (the Massachusetts ratio was 1.9) |
+| `catch-up` of the state to the present | measured 30 min | this server, 2026-12-13 (the planet-latest file of that day) |
+| Index build from the state (`export` into `qlever-index`) | measured 3 h 39 min; index 504 GB; the whole import's memory peaked at 92 GB | this server, 2026-12-13 to 14: as fast as the streamed build from the PBF, so `export` keeps up with `qlever-index` |
 | Monthly reindex (`scripts/reindex.sh`), with the old index serving | estimate 4-6 h, with an outage of a few minutes for the switch | not measured: lower memory and threads than the first build, and QLever serving, make it slower than 4 h |
 | Triples | measured 15.0 B without geometries, 17.5 B with (1.26 B geometries) | this server, below |
 | Index | measured 503 GB with geometries (241 GB without); the index directory peaks at 1.07 TB during the build | this server, below; allow 1.5 TB |

@@ -383,9 +383,9 @@ $nrconf{override_rc}{qr(^sophox)} = 0;'
 
 Done with the setup; the import runs by itself now. You can log out.
   Follow it:     journalctl -fu sophox-import
-  Typical time:  download 20-60 min, updater state with tags ~42 min (estimate), catching the state up to the present
-                 (depends on the planet's age), index build from the state ~4 h, then the stack starts and the updater
-                 closes the gap. Then https://$HOST/ is up.
+  Typical time:  download ~20 min, updater state with tags ~35 min, catching the state up ~30 min, index build
+                 from the state ~3.5 h, then the stack starts and the updater closes the gap (under 30 min): about
+                 5.5 h in all on the production server. Then https://$HOST/ is up.
                  Its certificate (Let's Encrypt) may take a minute more after that: check with
                  docker compose logs traefik (in $REPO_DIR), or curl -sI https://$HOST/.
   If a step fails: fix the cause (the journal says which), then  systemctl start sophox-import  (done steps are skipped).
