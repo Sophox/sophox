@@ -7,7 +7,7 @@
 #   docker buildx imagetools inspect node:24.24.0-alpine3.25   (then FROM node:24.24.0-alpine3.25@sha256:...)
 # npm ci installs exactly what package-lock.json says, so the lock file must be committed in the GUI repo.
 
-FROM node:26.15.0-alpine3.25 AS build
+FROM node:26.15.1-alpine3.25 AS build
 # Some dependencies (grunt-merge-i18n) are git URLs.
 RUN apk add --no-cache git bash
 # Puppeteer (used only by the GUI's tests) would download Chrome during npm ci; the build does not need it.

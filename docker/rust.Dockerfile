@@ -2,7 +2,7 @@
 # Builds every Sophox Rust binary from this repo. Compose services pick theirs with `target:`.
 # The Rust version must match rust-toolchain.toml (CI checks this); Cargo.lock pins every dependency.
 
-FROM rust:1.100.1-slim-trixie AS build
+FROM rust:1.101.0-slim-trixie AS build
 WORKDIR /src
 COPY . .
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
